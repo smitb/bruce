@@ -16,3 +16,10 @@ idf_component_register(
                               # "./Wireless"
                               "."
                        )
+
+# Embed video file as binary data
+# The video will be accessible as _binary_bruce_mjpeg_start and _binary_bruce_mjpeg_end
+target_add_binary_data(${COMPONENT_LIB} 
+    "${CMAKE_CURRENT_SOURCE_DIR}/../media/bruce.mjpeg" 
+    TEXT
+)

@@ -50,19 +50,51 @@ void app_main(void)
     // printf("Starting LVGL example...\n");
     // Lvgl_Example1();
     
-    // Start MJPEG playback (only if SD card was successfully initialized)
-    if (SDCard_Size > 0) {
-        printf("Starting MJPEG playback: bruce.mjpeg\n");
-        
-        const char *video_file = "/sdcard/bruce.mjpeg";
-        esp_err_t ret = mjpeg_player_play(video_file, true);  // Loop the video
+    // Start MJPEG playback - try embedded video first, fallback to SD card
+    // Embedded video symbols (from CMakeLists.txt target_add_binary_data)
+    extern const char bruce_mjpeg_start[] asm("_binary_bruce_mjpeg_start");
+    extern const char bruce_mjpeg_end[] asm("_binary_bruce_mjpeg_end");
+    
+    size_t embedded_video_size = bruce_mjpeg_end - bruce_mjpeg_start;
+    
+    if (embedded_video_size > 0) {
+        printf("Found embedded video (size: %zu bytes), playing from flash...\n", embedded_video_size);
+        esp_err_t ret = mjpeg_player_play_from_memory(
+            (const uint8_t *)bruce_mjpeg_start, 
+            embedded_video_size, 
+            true  // Loop the video
+        );
         
         if (ret == ESP_OK) {
-            printf("MJPEG player started successfully!\n");
+            printf("MJPEG player started successfully from embedded video!\n");
+        } else {
+            printf("Failed to start MJPEG player from embedded video: %s\n", esp_err_to_name(ret));
+            printf("Falling back to SD card...\n");
+            
+            // Fallback to SD card
+            if (SDCard_Size > 0) {
+                const char *video_file = "/sdcard/bruce.mjpeg";
+                ret = mjpeg_player_play(video_file, true);
+                if (ret == ESP_OK) {
+                    printf("MJPEG player started from SD card!\n");
+                } else {
+                    printf("Failed to start MJPEG player from SD card: %s\n", esp_err_to_name(ret));
+                }
+            }
+        }
+    } else if (SDCard_Size > 0) {
+        // No embedded video, try SD card
+        printf("No embedded video found, trying SD card...\n");
+        const char *video_file = "/sdcard/bruce.mjpeg";
+        esp_err_t ret = mjpeg_player_play(video_file, true);
+        if (ret == ESP_OK) {
+            printf("MJPEG player started from SD card!\n");
         } else {
             printf("Failed to start MJPEG player: %s\n", esp_err_to_name(ret));
             printf("Please ensure bruce.mjpeg exists in the SD card root directory.\n");
         }
+    } else {
+        printf("No video source available (no embedded video, SD card not initialized)\n");
     }
     
     printf("All demos initialized. Running...\n");

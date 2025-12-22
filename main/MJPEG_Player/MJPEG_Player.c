@@ -121,6 +121,14 @@ static void print_and_reset_stats(void) {
 #define JPEG_SOI_MARKER  0xFFD8  // Start of Image
 #define JPEG_EOI_MARKER  0xFFD9  // End of Image
 
+// Playback context - supports both file and memory-based playback
+typedef struct {
+    const char *filename;      // NULL if using memory
+    const uint8_t *memory_data; // NULL if using file
+    size_t memory_size;         // Size of memory data
+    bool loop;
+} playback_context_t;
+
 // Frame buffer for decoded JPEG
 static uint8_t *frame_buffer = NULL;
 static bool is_playing = false;
@@ -132,15 +140,24 @@ static jpeg_dec_handle_t jpeg_dec_handle = NULL;
  * @brief Player task that reads and displays MJPEG frames
  */
 static void mjpeg_player_task(void *pvParameters) {
-    const char *filename = (const char *)pvParameters;
+    playback_context_t *ctx = (playback_context_t *)pvParameters;
+    const char *filename = ctx->filename;
+    const uint8_t *memory_data = ctx->memory_data;
+    size_t memory_size = ctx->memory_size;
+    bool loop = ctx->loop;
+    
     FILE *file = NULL;
     uint8_t *jpeg_buffer = NULL;
-    size_t jpeg_buffer_size = 64 * 1024;  // 64KB buffer for JPEG data
-    bool loop = true;  // Default to looping
+    size_t jpeg_buffer_size = 128 * 1024;  // 128KB buffer - larger buffer reduces file read frequency
+    bool use_memory = (memory_data != NULL);
     
-    ESP_LOGI(TAG, "Starting MJPEG player task for: %s", filename);
+    if (use_memory) {
+        ESP_LOGI(TAG, "Starting MJPEG player task from memory (size: %zu bytes)", memory_size);
+    } else {
+        ESP_LOGI(TAG, "Starting MJPEG player task for: %s", filename);
+    }
     
-    // Allocate JPEG input buffer
+    // Allocate JPEG input buffer - larger buffer means fewer file reads
     jpeg_buffer = (uint8_t *)heap_caps_malloc(jpeg_buffer_size, MALLOC_CAP_DMA);
     if (jpeg_buffer == NULL) {
         ESP_LOGE(TAG, "Failed to allocate JPEG buffer");
@@ -169,14 +186,19 @@ static void mjpeg_player_task(void *pvParameters) {
     }
     
     while (is_playing) {
-        // Open file
-        file = fopen(filename, "rb");
-        if (file == NULL) {
-            ESP_LOGE(TAG, "Failed to open file: %s", filename);
-            break;
-        }
+        size_t memory_pos = 0;  // Current position in memory buffer (for memory-based playback)
         
-        ESP_LOGI(TAG, "Playing MJPEG file: %s", filename);
+        if (use_memory) {
+            ESP_LOGI(TAG, "Playing MJPEG from memory (size: %zu bytes)", memory_size);
+        } else {
+            // Open file
+            file = fopen(filename, "rb");
+            if (file == NULL) {
+                ESP_LOGE(TAG, "Failed to open file: %s", filename);
+                break;
+            }
+            ESP_LOGI(TAG, "Playing MJPEG file: %s", filename);
+        }
         
         // Reset performance statistics for this playback session
         memset(&perf_stats, 0, sizeof(perf_stats_t));
@@ -190,18 +212,62 @@ static void mjpeg_player_task(void *pvParameters) {
             int64_t frame_start_us = esp_timer_get_time();
             int64_t buffer_copy_time_us = 0;
             
-            // Fill buffer with data from file
+            // Fill buffer with data - from memory or file
             int64_t file_read_start_us = esp_timer_get_time();
-            size_t to_read = jpeg_buffer_size - buffer_pos;
-            size_t bytes_read = fread(jpeg_buffer + buffer_pos, 1, to_read, file);
-            int64_t file_read_time_us = esp_timer_get_time() - file_read_start_us;
+            size_t available_bytes = buffer_pos;
             
-            if (bytes_read == 0 && buffer_pos == 0) {
-                // End of file
-                break;
+            if (use_memory) {
+                // Memory-based playback: copy directly from memory buffer
+                // Only copy when buffer is less than 75% full (same logic as file reads)
+                // This prevents unnecessary copying and tight loops
+                if (memory_pos < memory_size && buffer_pos < (jpeg_buffer_size * 3 / 4)) {
+                    size_t free_space = jpeg_buffer_size - buffer_pos;
+                    size_t remaining = memory_size - memory_pos;
+                    // Copy in 16KB chunks max to prevent blocking watchdog
+                    size_t max_copy = 16 * 1024;
+                    size_t to_copy = (free_space < remaining) ? free_space : remaining;
+                    if (to_copy > max_copy) {
+                        to_copy = max_copy;
+                    }
+                    
+                    if (to_copy > 0) {
+                        memcpy(jpeg_buffer + buffer_pos, memory_data + memory_pos, to_copy);
+                        buffer_pos += to_copy;
+                        memory_pos += to_copy;
+                        available_bytes = buffer_pos;
+                        
+                        // Yield after memory copy to prevent watchdog timeout
+                        vTaskDelay(1);  // Yield to IDLE task
+                    }
+                }
+                
+                // Check for end of data
+                if (memory_pos >= memory_size && buffer_pos == 0) {
+                    // End of memory data
+                    break;
+                }
+            } else {
+                // File-based playback: read from SD card
+                // Only read if buffer is less than 75% full AND we have space
+                // Use very small chunks (8KB max) to prevent long blocking reads
+                if (buffer_pos < (jpeg_buffer_size * 3 / 4) && buffer_pos < jpeg_buffer_size) {
+                    size_t free_space = jpeg_buffer_size - buffer_pos;
+                    // Limit read to 8KB max per frame to prevent long blocking (405ms -> <100ms)
+                    size_t max_read_per_frame = 8 * 1024;  // 8KB max per frame
+                    size_t to_read = (free_space < max_read_per_frame) ? free_space : max_read_per_frame;
+                    
+                    size_t bytes_read = fread(jpeg_buffer + buffer_pos, 1, to_read, file);
+                    
+                    if (bytes_read == 0 && buffer_pos == 0) {
+                        // End of file
+                        break;
+                    }
+                    
+                    available_bytes = buffer_pos + bytes_read;
+                }
             }
             
-            size_t available_bytes = buffer_pos + bytes_read;
+            int64_t file_read_time_us = esp_timer_get_time() - file_read_start_us;
             
             // Update file read statistics
             perf_stats.total_file_read_us += file_read_time_us;
@@ -215,6 +281,8 @@ static void mjpeg_player_task(void *pvParameters) {
             if (available_bytes < 4) {
                 // Not enough data for a JPEG header
                 buffer_pos = available_bytes;
+                // Yield to prevent watchdog timeout when waiting for more data
+                vTaskDelay(1);
                 continue;
             }
             
@@ -248,6 +316,8 @@ static void mjpeg_player_task(void *pvParameters) {
                 } else {
                     buffer_pos = 0;
                 }
+                // Yield to prevent watchdog timeout when skipping garbage data
+                vTaskDelay(1);
                 continue;
             }
             
@@ -273,6 +343,7 @@ static void mjpeg_player_task(void *pvParameters) {
                 frame_buffer = (uint8_t *)jpeg_calloc_align(frame_buf_size, 16);
                 if (frame_buffer == NULL) {
                     ESP_LOGE(TAG, "Failed to allocate frame buffer: %d bytes", outbuf_len);
+                    vTaskDelay(1);  // Yield before continue
                     continue;
                 }
             }
@@ -366,6 +437,8 @@ static void mjpeg_player_task(void *pvParameters) {
                         buffer_pos = 0;
                     }
                 }
+                // Yield to prevent watchdog timeout on decode failure
+                vTaskDelay(1);
                 continue;
             }
             
@@ -382,11 +455,23 @@ static void mjpeg_player_task(void *pvParameters) {
             perf_stats.frame_count++;
             
             // Small delay to control frame rate (adjust for desired FPS)
+            // This also yields to IDLE task to prevent watchdog timeout
             vTaskDelay(pdMS_TO_TICKS(33));  // ~30 FPS
         }
         
-        fclose(file);
-        file = NULL;
+        // Yield to IDLE task to prevent watchdog timeout
+        // This is especially important for memory-based playback
+        vTaskDelay(1);
+        
+        if (file) {
+            fclose(file);
+            file = NULL;
+        }
+        
+        // Reset memory position for looping
+        if (use_memory) {
+            memory_pos = 0;
+        }
         
         // Print performance statistics after this playback
         print_and_reset_stats();
@@ -402,6 +487,11 @@ static void mjpeg_player_task(void *pvParameters) {
     // Cleanup
     if (file) {
         fclose(file);
+    }
+    
+    // Free playback context
+    if (ctx) {
+        free(ctx);
     }
     if (jpeg_buffer) {
         free(jpeg_buffer);
@@ -446,6 +536,18 @@ esp_err_t mjpeg_player_play(const char *filename, bool loop) {
     
     ESP_LOGI(TAG, "Starting playback: %s (size: %ld bytes)", filename, file_stat.st_size);
     
+    // Allocate playback context
+    playback_context_t *ctx = (playback_context_t *)malloc(sizeof(playback_context_t));
+    if (ctx == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate playback context");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    ctx->filename = filename;
+    ctx->memory_data = NULL;
+    ctx->memory_size = 0;
+    ctx->loop = loop;
+    
     is_playing = true;
     
     // Create player task
@@ -454,13 +556,62 @@ esp_err_t mjpeg_player_play(const char *filename, bool loop) {
         mjpeg_player_task,
         "mjpeg_player",
         8192,  // Stack size
-        (void *)filename,
+        (void *)ctx,
         5,     // Priority
         &player_task_handle
     );
     
     if (ret != pdPASS) {
         ESP_LOGE(TAG, "Failed to create player task");
+        free(ctx);
+        is_playing = false;
+        return ESP_ERR_NO_MEM;
+    }
+    
+    return ESP_OK;
+}
+
+esp_err_t mjpeg_player_play_from_memory(const uint8_t *data, size_t size, bool loop) {
+    if (is_playing) {
+        ESP_LOGW(TAG, "Player already playing, stopping first");
+        mjpeg_player_stop();
+        vTaskDelay(pdMS_TO_TICKS(100));  // Wait for task to stop
+    }
+    
+    if (data == NULL || size == 0) {
+        ESP_LOGE(TAG, "Invalid memory data");
+        return ESP_ERR_INVALID_ARG;
+    }
+    
+    ESP_LOGI(TAG, "Starting playback from memory (size: %zu bytes)", size);
+    
+    // Allocate playback context
+    playback_context_t *ctx = (playback_context_t *)malloc(sizeof(playback_context_t));
+    if (ctx == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate playback context");
+        return ESP_ERR_NO_MEM;
+    }
+    
+    ctx->filename = NULL;
+    ctx->memory_data = data;
+    ctx->memory_size = size;
+    ctx->loop = loop;
+    
+    is_playing = true;
+    
+    // Create player task
+    BaseType_t ret = xTaskCreate(
+        mjpeg_player_task,
+        "mjpeg_player",
+        8192,  // Stack size
+        (void *)ctx,
+        5,     // Priority
+        &player_task_handle
+    );
+    
+    if (ret != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create player task");
+        free(ctx);
         is_playing = false;
         return ESP_ERR_NO_MEM;
     }
