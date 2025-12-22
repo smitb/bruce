@@ -1,0 +1,28 @@
+# ESP-IDF Build artifacts
+build/
+sdkconfig
+sdkconfig.old
+
+# Generated files
+*.pyc
+__pycache__/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Dependencies (managed by IDF)
+managed_components/
+dependencies.lock
+
+# Media files (large video/audio files)
+media/
+*.mp4
+*.mjpeg
+*.wav
+*.aac
+*.bin
+*.raw
