@@ -1,219 +1,211 @@
-# ESP32-C6 MJPEG Video Player
+# ESP32-C6 MJPEG Video Player with Audio
 
-A complete ESP32-C6 project that plays MJPEG video files from an SD card on an ST7789T LCD display. The project includes RGB LED control, SD card support, and optimized video playback using hardware-accelerated JPEG decoding.
+Plays synced MJPEG video and WAV audio from flash on an ST7789T LCD with MAX98357A I2S amp.
 
 ## Features
 
-- **MJPEG Video Playback**: Play MJPEG videos from SD card on LCD display
-- **ST7789T LCD Display**: 172x320 pixel display with optimized driver
-- **SD Card Support**: SPI-mode SD card with FAT filesystem and long filename support
-- **RGB LED Control**: WS2812 RGB LED demo
-- **Hardware JPEG Decoding**: Uses ESP_NEW_JPEG for efficient video decoding
-- **Optimized Performance**: Pre-transposed video eliminates runtime transpose overhead
+- **Synced A/V Playback**: Video and audio play together
+- **Media Cache**: Load media from SD card to flash at runtime (avoids SPI bus conflicts)
+- **ST7789T LCD**: 172x320 pixel display with backlight control
+- **MAX98357A Audio**: I2S audio output
+- **SD Card Support**: SPI-mode SD card for media storage
+- **RGB LED Effects**: Pulsating WS2812 LED between playback loops
+- **Hardware JPEG Decoding**: Uses ESP_NEW_JPEG
+- **Auto Looping**: Random 5-15 second delays between loops
+- **Power-Aware**: Screen turns off between loops
 
-## Hardware Requirements
+## How It Works
 
-### ESP32-C6 Development Board
-- ESP32-C6 microcontroller
+1. **Startup**: Media files load from SD card to flash cache (if not already cached)
+2. **Playback**: Video and audio play from flash
+3. **Loop Complete**: Screen clears to black, backlight turns off
+4. **Wait Period**: RGB LED pulsates for 5-15 seconds (random)
+5. **Next Loop**: Backlight turns on, playback restarts
 
-### Display
-- ST7789T LCD panel (172x320 pixels)
-- SPI interface
+This solves the SPI bus conflict between SD card and LCD.
 
-### SD Card
-- MicroSD card (FAT32 formatted)
-- SPI interface with proper pull-up resistors
+## Hardware
 
-### RGB LED
-- WS2812 addressable RGB LED
+### Components
+- ESP32-C6 dev board (4MB flash)
+- ST7789T LCD panel (172x320 pixels, SPI)
+- MAX98357A I2S amp
+- MicroSD card (FAT32)
+- WS2812 RGB LED
+- Speaker
 
 ### Pin Configuration
 
 | Component | Pin | Function |
 |-----------|-----|----------|
-| LCD | 7 | SCLK (SPI Clock) |
-| LCD | 6 | MOSI (SPI Data) |
-| LCD | 14 | CS (Chip Select) |
-| LCD | 15 | DC (Data/Command) |
-| LCD | 21 | RST (Reset) |
+| **LCD (SPI)** | | |
+| LCD | 7 | SCLK |
+| LCD | 6 | MOSI |
+| LCD | 14 | CS |
+| LCD | 15 | DC |
+| LCD | 21 | RST |
 | LCD | 22 | Backlight |
-| SD Card | 5 | MISO (SPI Data In) |
-| SD Card | 4 | CS (Chip Select) |
-| RGB LED | 8 | Data |
+| **SD Card (SPI)** | | |
+| SD Card | 5 | MISO |
+| SD Card | 4 | CS |
+| **Audio (I2S)** | | |
+| MAX98357A | 19 | BCLK |
+| MAX98357A | 20 | DIN |
+| MAX98357A | 18 | LRC |
+| **RGB LED** | | |
+| WS2812 | 8 | Data |
 
-**Note**: LCD and SD card share SPI2 bus (MOSI, SCLK). SD card uses MISO on pin 5.
-
-## Software Requirements
-
-- ESP-IDF v4.4 or later
-- Python 3.x (for ESP-IDF tools)
+LCD and SD card share SPI2 bus (MOSI, SCLK). The Media Cache loads files to flash to avoid SPI conflicts during playback.
 
 ## Project Structure
 
 ```
 .
 ├── main/
-│   ├── main.c                 # Main application entry point
-│   ├── CMakeLists.txt        # Component build configuration
-│   ├── idf_component.yml     # Component dependencies
-│   ├── LCD_Driver/           # ST7789T LCD driver
-│   │   ├── ST7789.c/h        # LCD initialization and control
-│   │   └── Vernon_ST7789T/   # ST7789T panel driver
-│   ├── MJPEG_Player/         # MJPEG video player module
-│   │   ├── MJPEG_Player.c/h  # Video playback implementation
-│   │   └── README.md         # Player documentation
-│   ├── SD_Card/              # SD card module
-│   │   └── SD_SPI.c/h        # SPI SD card driver
-│   └── RGB/                  # RGB LED module
-│       └── RGB.c/h           # WS2812 RGB LED control
-├── CMakeLists.txt            # Project build configuration
-├── sdkconfig.defaults        # Default ESP-IDF configuration
-└── README.md                 # This file
+│   ├── main.c                 # Main app - coordinates playback loops
+│   ├── CMakeLists.txt         # Build config
+│   ├── idf_component.yml      # Component deps
+│   ├── LCD_Driver/            # ST7789T LCD driver
+│   │   ├── ST7789.c/h         # LCD init and control
+│   │   └── Vernon_ST7789T/    # ST7789T panel driver
+│   ├── MJPEG_Player/          # Video player module
+│   │   ├── MJPEG_Player.c/h   # Video playback from memory
+│   │   └── README.md          # Docs
+│   ├── Audio_Player/          # WAV audio player module
+│   │   ├── Audio_Player.c/h   # Audio playback via I2S
+│   │   └── README.md          # Docs
+│   ├── Media_Cache/           # Flash caching system
+│   │   ├── Media_Cache.c/h    # SD → Flash caching
+│   │   └── README.md          # Docs
+│   ├── SD_Card/               # SD card module
+│   │   └── SD_SPI.c/h         # SPI SD card driver
+│   └── RGB/                   # RGB LED module
+│       └── RGB.c/h            # WS2812 control
+├── partitions.csv             # Custom partition table with media partition
+├── CMakeLists.txt             # Project build config
+├── sdkconfig.defaults         # Default ESP-IDF config
+├── EMBED_VIDEO_GUIDE.md       # Alternative: compile-time embedding guide
+└── README.md                  # This file
 ```
 
-## Building and Flashing
+## Quick Start
 
-### 1. Set up ESP-IDF
+### 1. Prepare Media Files
 
-Follow the [ESP-IDF Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c6/get-started/) for your platform.
-
-### 2. Configure the Project
+Create your video and audio files:
 
 ```bash
-idf.py set-target esp32c6
-idf.py menuconfig
-```
-
-Key configurations (already set in `sdkconfig.defaults`):
-- FATFS long filename support enabled
-- Maximum LFN length: 255
-
-### 3. Build the Project
-
-```bash
-idf.py build
-```
-
-### 4. Flash to Device
-
-```bash
-idf.py -p <PORT> flash
-```
-
-Replace `<PORT>` with your serial port (e.g., `/dev/ttyUSB0` on Linux, `COM3` on Windows).
-
-### 5. Monitor Output
-
-```bash
-idf.py -p <PORT> monitor
-```
-
-Press `Ctrl+]` to exit the monitor.
-
-## Video File Preparation
-
-The MJPEG player expects videos to be pre-transposed to 172x320 pixels (matching the LCD orientation). Use this ffmpeg command to convert your video:
-
-```bash
+# Convert video (172x320, 15fps, rotated for display orientation)
 ffmpeg -y -i input.mp4 \
-  -vf "transpose=1,scale=172:320:force_original_aspect_ratio=increase,crop=172:320,format=yuv420p" \
-  -pix_fmt yuv420p \
-  -color_range jpeg \
-  -q:v 20 \
-  -r 15 \
-  output.mjpeg
+  -vf "transpose=1,scale=172:320:force_original_aspect_ratio=increase,crop=172:320" \
+  -pix_fmt yuv420p -color_range jpeg -q:v 20 -r 15 \
+  bruce.mjpeg
+
+# Convert audio (mono WAV, any sample rate)
+ffmpeg -i input.mp3 -ac 1 bruce.wav
 ```
 
-**Parameters:**
-- `transpose=1`: Rotates 90° clockwise (320x172 → 172x320)
-- `scale=172:320`: Scales to at least 172x320
-- `crop=172:320`: Crops to exactly 172x320
-- `-r 15`: Frame rate (15 fps recommended for smooth playback)
-- `-q:v 20`: Quality setting (lower = better quality, larger file)
-
-### Copy Video to SD Card
+### 2. Copy to SD Card
 
 1. Format SD card as FAT32
-2. Copy the `.mjpeg` file to the root directory
-3. Name it `bruce.mjpeg` (or update the filename in `main.c`)
+2. Copy `bruce.mjpeg` and `bruce.wav` to the root directory
 
-## Usage
+### 3. Build and Flash
 
-1. **Power on the device**: The RGB LED demo will start automatically
-2. **SD Card initialization**: The device will attempt to initialize the SD card
-3. **File listing**: On startup, the device lists all files on the SD card
-4. **Video playback**: If `bruce.mjpeg` is found, it will start playing automatically in a loop
+```bash
+# Set up ESP-IDF environment
+. /opt/esp/idf/export.sh
 
-### Customizing Video File
+# Set target and build
+idf.py set-target esp32c6
+idf.py build
 
-To play a different video file, edit `main/main.c`:
+# Flash to device
+idf.py -p /dev/ttyUSB0 flash
+
+# Monitor output
+idf.py -p /dev/ttyUSB0 monitor
+```
+
+### 4. First Boot
+
+On first boot:
+1. SD card initializes
+2. Media files load from SD to flash cache
+3. Playback loop starts
+
+On later boots, cached media is used (faster startup).
+
+## Config
+
+Key settings in `main/main.c`:
 
 ```c
-const char *video_file = "/sdcard/your_video.mjpeg";
-esp_err_t ret = mjpeg_player_play(video_file, true);  // true = loop
+// Media file paths on SD card
+#define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
+#define SD_AUDIO_PATH "/sdcard/bruce.wav"
+
+// Random wait between playback loops (seconds)
+#define LOOP_WAIT_MIN_SEC  5
+#define LOOP_WAIT_MAX_SEC  15
+
+// Use flash cache (1) or embedded media (0)
+#define USE_FLASH_CACHE 1
 ```
+
+## Module Docs
+
+| Module | Description | Docs |
+|--------|-------------|------|
+| **MJPEG_Player** | Video playback with ESP_NEW_JPEG decoder | [README](main/MJPEG_Player/README.md) |
+| **Audio_Player** | WAV audio via MAX98357A I2S amp | [README](main/Audio_Player/README.md) |
+| **Media_Cache** | Runtime SD→Flash caching | [README](main/Media_Cache/README.md) |
 
 ## Dependencies
 
-This project uses the following ESP-IDF components:
-
-- `espressif/esp_new_jpeg`: Hardware-accelerated JPEG decoder
+ESP-IDF components (auto-downloaded via `idf_component.yml`):
+- `espressif/esp_new_jpeg`: Hardware JPEG decoder
 - `espressif/led_strip`: WS2812 RGB LED driver
 - `esp_lcd`: LCD panel interface
 - `esp_vfs_fat`: FAT filesystem support
 - `sdmmc_cmd`: SD card commands
-
-All dependencies are managed via `idf_component.yml` and will be automatically downloaded during build.
+- `driver`: I2S audio driver
 
 ## Troubleshooting
 
-### SD Card Not Detected
+### Media Not Playing
+- Check SD card is FAT32 with `bruce.mjpeg` and `bruce.wav` in root
+- Check serial output for cache loading errors
+- Run `idf.py fullclean && idf.py build` after partition table changes
 
-- **Check wiring**: Ensure all SPI connections are correct
-- **Pull-up resistors**: SD cards often require external 10kΩ pull-ups on MOSI, MISO, SCLK, and CS lines
-- **Power supply**: Ensure adequate power for SD card (may need external supply)
-- **Card format**: SD card must be formatted as FAT32
-- **Card compatibility**: Some SD cards may not work; try a different brand/model
+### No Audio
+- Verify MAX98357A wiring (BCLK=GPIO19, DIN=GPIO20, LRC=GPIO18)
+- SD pin on MAX98357A should be HIGH (3.3V) or floating
+- WAV file must be mono (stereo not supported)
 
-### Display Shows Garbage
+### Display Issues
+- Verify LCD SPI connections
+- Check backlight pin (GPIO22)
+- ST7789 uses 34-pixel X offset (configured in driver)
 
-- **SPI bus**: Verify SPI connections and clock speed
-- **Panel offset**: The ST7789 panel uses a 34-pixel X offset (configured in `ST7789.h`)
-- **Backlight**: Check backlight pin connection
+### SD Card Issues
+- Add 10kΩ pull-up resistors on SPI lines
+- Try a different SD card (some cards don't work)
+- Check power supply
 
-### Video Playback Issues
+## Performance
 
-- **Video format**: Ensure video is exactly 172x320 pixels
-- **File size**: Large files may cause memory issues
-- **Frame rate**: Lower frame rates (10-15 fps) work better
-- **SD card speed**: Use a fast SD card (Class 10 recommended)
-
-### Build Errors
-
-- **ESP-IDF version**: Ensure you're using ESP-IDF v4.4 or later
-- **Python version**: Requires Python 3.6 or later
-- **Dependencies**: Run `idf.py reconfigure` if component dependencies fail
-
-## Performance Optimization
-
-The project is optimized for performance:
-
-1. **No runtime transpose**: Videos are pre-transposed during encoding
-2. **Hardware JPEG decoding**: Uses ESP32-C6's JPEG decoder
-3. **DMA-capable buffers**: All video buffers use DMA-capable memory
-4. **Direct display**: Frames are sent directly to LCD without intermediate buffers
+- **Video FPS**: ~13-14 FPS (ESP32-C6 hardware limit)
+- **Audio**: 44.1kHz mono (configurable via WAV file)
+- **Cache Load Time**: ~10-20 seconds for typical media
+- **Flash Wear**: Minimal (only writes when content changes)
 
 ## License
 
-This project is provided as-is for educational and development purposes.
-
-## Contributing
-
-Feel free to submit issues or pull requests for improvements!
+Provided as-is for educational and development purposes.
 
 ## Acknowledgments
 
 - ESP-IDF framework by Espressif
-- ESP_NEW_JPEG component for hardware-accelerated decoding
-- ST7789T driver based on ESP-IDF LCD panel examples
-
+- ESP_NEW_JPEG component
+- MAX98357A I2S amplifier support

@@ -1,25 +1,38 @@
-# Embedding Video in Firmware - Guide
+# Embedding Video in Firmware
+
+> **Note**: This describes an older approach. The project now uses the **Media Cache** module, which loads media from SD card to flash at runtime. See `main/Media_Cache/README.md` for the current approach.
+
+---
+
+## Overview
+
+Two ways to include video/audio in your ESP32 firmware:
+
+1. **Media Cache (Recommended)**: Load from SD card to flash at runtime
+2. **Compile-time Embedding**: Embed files directly into firmware binary
+
+This guide covers compile-time embedding—simpler but less flexible.
 
 ## Step 1: Check Video File Size
 
-First, check the size of your `bruce.mjpeg` file:
+Check your `bruce.mjpeg` file size:
 
 ```bash
 ls -lh bruce.mjpeg
 ```
 
-**Important**: Your ESP32-C6 has 4MB flash total, with ~2.9MB available after partitions. If your video is >2MB, it won't fit.
+The ESP32-C6 has 4MB flash total, with ~1.6MB available for the app. If your video + audio exceed that, use Media Cache instead.
 
-## Step 2: Add Video to Partition Table
+## Step 2: Partition Table
 
-Edit `partitions.csv` (or create one) to add a storage partition for the video:
+Make sure your partition table has enough space for the app. The project uses `partitions.csv`:
 
 ```csv
 # Name,   Type, SubType, Offset,  Size, Flags
 nvs,      data, nvs,     0x9000,  0x6000,
 phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x100000,
-storage,  data, spiffs,  ,        0x200000,  # 2MB for video
+factory,  app,  factory, 0x10000, 0x1A0000,
+media,    data, 0x40,    0x1B0000, 0xC0000,
 ```
 
 ## Step 3: Embed Video as Binary
@@ -34,61 +47,58 @@ idf_component_register(
          # ... other includes ...
 )
 
-# Embed video file as binary
+# Embed video file as binary (only when NOT using flash cache)
 target_add_binary_data(${COMPONENT_LIB} 
     "${CMAKE_CURRENT_SOURCE_DIR}/bruce.mjpeg" 
+    TEXT
+)
+
+# Embed audio file as binary
+target_add_binary_data(${COMPONENT_LIB} 
+    "${CMAKE_CURRENT_SOURCE_DIR}/bruce.wav" 
     TEXT
 )
 ```
 
 ## Step 4: Access Embedded Video
 
-In your code, access the embedded binary:
+Access the embedded binary in your code:
 
 ```c
-#include "esp_rom_sys.h"
-
-// External symbol for embedded binary
+// External symbols for embedded binary
 extern const char bruce_mjpeg_start[] asm("_binary_bruce_mjpeg_start");
 extern const char bruce_mjpeg_end[] asm("_binary_bruce_mjpeg_end");
+extern const char bruce_wav_start[] asm("_binary_bruce_wav_start");
+extern const char bruce_wav_end[] asm("_binary_bruce_wav_end");
 
-// Get size
+// Get sizes
 size_t video_size = bruce_mjpeg_end - bruce_mjpeg_start;
+size_t audio_size = bruce_wav_end - bruce_wav_start;
 
-// Use as memory buffer instead of file
-// Modify MJPEG_Player to accept memory buffer instead of FILE*
+// Play from embedded data
+mjpeg_player_play((const uint8_t *)bruce_mjpeg_start, video_size);
+audio_player_play((const uint8_t *)bruce_wav_start, audio_size);
 ```
 
-## Alternative: Use SPIFFS/LittleFS Partition
+## Comparison: Embedding vs Media Cache
 
-Instead of embedding, mount a filesystem partition and copy video there:
+| Feature | Compile-time Embedding | Media Cache |
+|---------|----------------------|-------------|
+| Content updates | Requires reflashing | Just update SD card |
+| Build time | Longer (includes media) | Faster |
+| Flexibility | Fixed at compile time | Runtime flexibility |
+| SD card needed | No (after flashing) | Yes (for initial load) |
+| Flash wear | None | Minimal (on content change) |
+| Size limit | ~1.6MB total | ~768KB per cache |
 
-1. Create partition for filesystem (see Step 2)
-2. Format partition with SPIFFS/LittleFS
-3. Copy video file to partition using `idf.py spiffsgen` or `mkspiffs`
-4. Mount filesystem and read from it (faster than SD card, but still requires filesystem overhead)
+## When to Use Which
 
-## Recommendation
+- **Development/Testing**: Use Media Cache—easier to update content
+- **Production (fixed content)**: Embedding can be simpler if content never changes
+- **Large media files**: Use Media Cache (larger dedicated partition)
 
-**For your use case (11 FPS, ~400ms read spikes):**
+## See Also
 
-1. **If video < 1MB**: Embedding makes sense - eliminates SD card I/O completely
-2. **If video 1-2MB**: Consider SPIFFS partition - good balance
-3. **If video > 2MB**: Stick with SD card - no other option
-
-**Current performance suggests SD card is the bottleneck.** Embedding would:
-- Eliminate 405ms read spikes
-- Improve FPS from 11 to potentially 15-20 FPS
-- Make playback much smoother
-
-## Quick Test
-
-To test if embedding helps, first check your video file size:
-
-```bash
-# On your host machine
-ls -lh /path/to/bruce.mjpeg
-```
-
-If it's < 1MB, embedding is highly recommended!
-
+- `main/Media_Cache/README.md` - Recommended approach for runtime loading
+- `main/MJPEG_Player/README.md` - Video player docs
+- `main/Audio_Player/README.md` - Audio player docs

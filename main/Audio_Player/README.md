@@ -1,146 +1,154 @@
 # Audio Player Module
 
-This module provides WAV audio playback functionality for the ESP32-C6 using the MAX98357A I2S amplifier.
+Plays WAV audio on ESP32-C6 using the MAX98357A I2S amp from memory buffers.
 
 ## Features
 
-- **I2S Audio Output**: Uses ESP-IDF I2S driver for high-quality audio playback
-- **WAV File Support**: Plays WAV audio files (PCM format)
-- **SD Card Support**: Play WAV files from SD card
-- **Automatic Format Detection**: Reads sample rate and bit depth from WAV header
-- **Dynamic I2S Configuration**: Automatically configures I2S based on WAV file parameters
-- **Looping**: Optional audio looping functionality
-- **Non-blocking**: Audio playback runs in a separate FreeRTOS task
+- **I2S Audio Output**: Uses ESP-IDF I2S driver
+- **WAV File Support**: Plays PCM WAV files from memory
+- **Auto Format Detection**: Reads sample rate and bit depth from WAV header
+- **Dynamic I2S Config**: Configures I2S based on WAV file parameters
+- **Non-blocking**: Playback runs in a separate FreeRTOS task
+- **Single-play Design**: Plays once and exits (looping handled externally)
 
-## Hardware Requirements
+## Architecture
+
+The audio player is a **single-play module**—it plays audio once and exits. Looping and video coordination are handled by `main.c`, which:
+- Starts both video and audio players together
+- Waits for both to finish
+- Adds random delays between loops
+- Controls RGB LED effects during waits
+
+## Hardware
 
 ### MAX98357A I2S Amplifier
-- **VIN**: Connect to 3.3V on ESP32-C6
-- **GND**: Connect to GND on ESP32-C6
-- **BCLK**: Connect to GPIO1 (Bit Clock)
-- **DIN**: Connect to GPIO2 (Data In)
-- **LRC**: Connect to GPIO3 (Left-Right Clock / Word Select)
-- **SD**: Connect to 3.3V or leave floating (Shutdown pin, active high)
+- **VIN**: 3.3V
+- **GND**: GND
+- **BCLK**: GPIO19 (Bit Clock)
+- **DIN**: GPIO20 (Data In)
+- **LRC**: GPIO18 (Left-Right Clock / Word Select)
+- **SD**: 3.3V or floating (Shutdown pin, active high)
 
-### Pin Configuration
+### Pin Config
 
-The default GPIO pins can be changed in `Audio_Player.h`:
+Pins are set in `Audio_Player.h`:
 
 ```c
-#define I2S_BCLK_PIN    1   // Bit Clock (BCLK)
-#define I2S_DIN_PIN     2   // Data In (DIN)
-#define I2S_LRC_PIN     3   // Left-Right Clock (LRC/WS)
+#define I2S_BCLK_PIN    19   // Bit Clock (BCLK)
+#define I2S_DIN_PIN     20   // Data In (DIN)
+#define I2S_LRC_PIN     18   // Left-Right Clock (LRC/WS)
 ```
 
-**Note**: Make sure these pins don't conflict with other peripherals (LCD, SD card, etc.)
+Make sure these don't conflict with other peripherals (LCD, SD card, etc.)
 
 ## Audio Format
 
-The audio player supports **WAV files** with the following specifications:
+The player supports **WAV files**:
 - **Format**: PCM (uncompressed)
-- **Sample Rate**: Any (automatically detected from WAV header)
-- **Bit Depth**: 8-bit or 16-bit (automatically detected)
-- **Channels**: Mono only (1 channel required)
+- **Sample Rate**: Any (auto-detected from WAV header)
+- **Bit Depth**: 8-bit or 16-bit (auto-detected)
+- **Channels**: Mono only (1 channel)
 
-The player reads the WAV file header to determine the audio parameters and automatically configures the I2S driver accordingly. Stereo files will be rejected.
+The player reads the WAV header to get audio parameters and configures I2S automatically. Stereo files are rejected.
 
 ## Converting Audio Files
 
-You can use any audio file and convert it to WAV format. The player will handle the rest:
+Convert any audio to compatible WAV:
 
 ```bash
-# Convert MP3 to WAV (mono required)
+# Convert to mono WAV (any sample rate works)
 ffmpeg -i input.mp3 -ar 44100 -ac 1 output.wav
 ```
 
 Parameters:
-- `-ar 44100`: Sample rate of 44100 Hz (optional, any rate works)
-- `-ac 1`: Mono (1 channel) - required
+- `-ar 44100`: Sample rate (optional, any rate works)
+- `-ac 1`: Mono (1 channel) - **required**
 
 ## Usage
 
-### 1. Initialize the Audio Player
+### Initialize and Play
 
 ```c
 #include "Audio_Player.h"
 
+// Initialize the audio player
 esp_err_t ret = audio_player_init();
 if (ret != ESP_OK) {
     ESP_LOGE("MAIN", "Failed to initialize audio player");
 }
-```
 
-### 2. Play WAV File from SD Card
+// Play from memory buffer (plays once, returns when started)
+audio_player_play(audio_data, audio_size);
 
-```c
-// Play WAV file from SD card
-esp_err_t ret = audio_player_play("/sdcard/bruce.wav", false);  // false = don't loop
-if (ret == ESP_OK) {
-    ESP_LOGI("MAIN", "Audio playback started");
-}
-```
-
-### 3. Control Playback
-
-```c
-// Check if audio is playing
-if (audio_player_is_playing()) {
-    printf("Audio is currently playing\n");
+// Wait for playback to finish
+while (audio_player_is_playing()) {
+    vTaskDelay(pdMS_TO_TICKS(100));
 }
 
-// Stop audio playback
+// Stop playback manually (optional)
 audio_player_stop();
+```
 
-// Set volume (placeholder - MAX98357A doesn't support hardware volume control)
-audio_player_set_volume(80);  // 0-100
+### With Media Cache (Recommended)
+
+```c
+#include "Audio_Player.h"
+#include "Media_Cache.h"
+
+// Initialize cache and player
+media_cache_init();
+audio_player_init();
+
+// Load from SD card to flash (only if not already cached)
+media_cache_config_t config = {
+    .video_sd_path = "/sdcard/bruce.mjpeg",
+    .audio_sd_path = "/sdcard/bruce.wav",
+    .force_reload = false
+};
+media_cache_load_from_sd(&config);
+
+// Get pointer to cached audio
+const uint8_t *audio_data;
+size_t audio_size;
+media_cache_get_audio_ptr(&audio_data, &audio_size);
+
+// Play audio
+audio_player_play(audio_data, audio_size);
+```
+
+### With Embedded Binary
+
+```c
+// Symbols from CMakeLists.txt target_add_binary_data
+extern const char bruce_wav_start[] asm("_binary_bruce_wav_start");
+extern const char bruce_wav_end[] asm("_binary_bruce_wav_end");
+
+size_t audio_size = bruce_wav_end - bruce_wav_start;
+audio_player_play((const uint8_t *)bruce_wav_start, audio_size);
 ```
 
 ## API Reference
 
-### `audio_player_init()`
-Initialize the I2S driver and audio player.
+| Function | Description |
+|----------|-------------|
+| `audio_player_init()` | Initialize I2S driver and audio player |
+| `audio_player_play(data, size)` | Play WAV from memory buffer (single play) |
+| `audio_player_stop()` | Stop current playback |
+| `audio_player_is_playing()` | Check if audio is playing |
+| `audio_player_set_volume(volume)` | Set volume 0-100 (placeholder, see note) |
 
-**Returns**: `ESP_OK` on success, error code otherwise.
+**Note**: `audio_player_set_volume()` is a placeholder—MAX98357A doesn't support hardware volume control.
 
-### `audio_player_play(const char *filename, bool loop)`
-Play a WAV audio file from SD card.
+## Config
 
-**Parameters**:
-- `filename`: Path to WAV file (e.g., "/sdcard/bruce.wav")
-- `loop`: If true, loop the audio continuously
-
-**Returns**: `ESP_OK` on success, error code otherwise.
-
-**Note**: The player automatically reads the WAV header to determine sample rate and bit depth. Only mono (1 channel) WAV files are supported.
-
-### `audio_player_stop()`
-Stop the current audio playback.
-
-**Returns**: `ESP_OK` on success.
-
-### `audio_player_is_playing()`
-Check if audio is currently playing.
-
-**Returns**: `true` if playing, `false` otherwise.
-
-### `audio_player_set_volume(uint8_t volume)`
-Set the volume level (0-100). Note: MAX98357A doesn't support hardware volume control, so this is a placeholder for future software gain implementation.
-
-**Parameters**:
-- `volume`: Volume level (0-100)
-
-**Returns**: `ESP_OK` on success.
-
-## Configuration
-
-Audio parameters can be adjusted in `Audio_Player.h`:
+Audio parameters in `Audio_Player.h`:
 
 ```c
-#define I2S_SAMPLE_RATE     44100   // Sample rate in Hz
-#define I2S_BITS_PER_SAMPLE 8       // Bits per sample
+#define I2S_SAMPLE_RATE     44100   // Default (overridden by WAV header)
+#define I2S_BITS_PER_SAMPLE 8       // Default (overridden by WAV header)
 #define I2S_CHANNELS        1       // Mono audio
-#define I2S_DMA_BUF_COUNT   8       // Number of DMA buffers
-#define I2S_DMA_BUF_LEN     1024    // Length of each DMA buffer
+#define I2S_DMA_BUF_COUNT   4       // Number of DMA buffers
+#define I2S_DMA_BUF_LEN     2048    // Length of each DMA buffer
 ```
 
 ## Troubleshooting
@@ -148,33 +156,25 @@ Audio parameters can be adjusted in `Audio_Player.h`:
 ### No Audio Output
 1. Check GPIO connections (BCLK, DIN, LRC)
 2. Verify MAX98357A SD pin is pulled high (3.3V)
-3. Check that the file is a valid WAV file (PCM format)
-4. Verify I2S pins don't conflict with other peripherals
+3. Make sure the file is a valid WAV (PCM format)
+4. Check that I2S pins don't conflict with other peripherals
 5. Check serial output for WAV header parsing errors
 
 ### Distorted Audio
-1. Ensure audio file is in PCM format (not compressed WAV)
-2. Check that the WAV file has valid header information
+1. Make sure audio file is PCM format (not compressed WAV)
+2. Check that WAV file has valid header info
 3. Verify power supply is stable (3.3V)
-4. For 16-bit audio, ensure proper endianness (little-endian)
+4. For 16-bit audio, check endianness (little-endian)
 
 ### Audio Cuts Out
 1. Increase `I2S_DMA_BUF_COUNT` or `I2S_DMA_BUF_LEN` for larger buffers
-2. Check SD card read speed if playing from SD card
-3. Ensure sufficient free heap memory
-
-## Example Integration
-
-See `main/main.c` for a complete example of integrating the audio player with video playback.
+2. Check you have enough free heap memory
 
 ## ESP-IDF Compatibility
 
-This module uses the ESP-IDF v4.4 I2S API (`driver/i2s.h`). For ESP-IDF v5.0+, the API has changed to use `driver/i2s_std.h` and channel-based functions. If you're using ESP-IDF v5.0+, you may need to update the code to use the newer API.
+Uses the ESP-IDF I2S API. Tested with ESP-IDF v5.x.
 
 ## References
 
-- [ESP-IDF I2S Driver Documentation (v4.4)](https://docs.espressif.com/projects/esp-idf/en/v4.4.6/esp32c6/api-reference/peripherals/i2s.html)
-- [ESP-IDF I2S Driver Documentation (v5.0+)](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c6/api-reference/peripherals/i2s.html)
+- [ESP-IDF I2S Driver Docs](https://docs.espressif.com/projects/esp-idf/en/latest/esp32c6/api-reference/peripherals/i2s.html)
 - [MAX98357A Datasheet](https://datasheets.maximintegrated.com/en/ds/MAX98357A-MAX98357B.pdf)
-- Original example: [ESP32-S3 I2S MAX98357](https://github.com/liux-pro/EPS32-S3-I2S-MAX98357)
-
