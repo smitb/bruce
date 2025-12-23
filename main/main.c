@@ -8,6 +8,7 @@
 // #include "LVGL_Example.h"  // LVGL demo disabled
 // #include "lvgl.h"  // LVGL demo disabled
 #include "MJPEG_Player.h"
+#include "Audio_Player.h"
 
 void app_main(void)
 {
@@ -44,13 +45,29 @@ void app_main(void)
     printf("Initializing MJPEG Player...\n");
     mjpeg_player_init();
     
+    // Initialize Audio Player
+    printf("Initializing Audio Player...\n");
+    esp_err_t audio_ret = audio_player_init();
+    if (audio_ret == ESP_OK) {
+        printf("Audio player initialized successfully!\n");
+    } else {
+        printf("Failed to initialize audio player: %s\n", esp_err_to_name(audio_ret));
+    }
+    
     // LVGL demo - DISABLED
     // printf("Initializing LVGL...\n");
     // LVGL_Init();
     // printf("Starting LVGL example...\n");
     // Lvgl_Example1();
     
-    // Start MJPEG playback - try embedded video first, fallback to SD card
+    // Start both players - they will stay in sync naturally:
+    // - Audio: I2S hardware plays at exact sample rate (16000 Hz)
+    // - Video: Per-frame timing targets 12 FPS (83.33ms/frame)
+    // Both are ~7.2 seconds from the same source, so they stay synchronized
+    bool video_ready = false;
+    bool audio_ready = false;
+    
+    // Start MJPEG playback from embedded video (flash)
     // Embedded video symbols (from CMakeLists.txt target_add_binary_data)
     extern const char bruce_mjpeg_start[] asm("_binary_bruce_mjpeg_start");
     extern const char bruce_mjpeg_end[] asm("_binary_bruce_mjpeg_end");
@@ -58,8 +75,8 @@ void app_main(void)
     size_t embedded_video_size = bruce_mjpeg_end - bruce_mjpeg_start;
     
     if (embedded_video_size > 0) {
-        printf("Found embedded video (size: %zu bytes), playing from flash...\n", embedded_video_size);
-        esp_err_t ret = mjpeg_player_play_from_memory(
+        printf("Found embedded video (size: %zu bytes), preparing to play from flash...\n", embedded_video_size);
+        esp_err_t ret = mjpeg_player_play(
             (const uint8_t *)bruce_mjpeg_start, 
             embedded_video_size, 
             true  // Loop the video
@@ -67,34 +84,46 @@ void app_main(void)
         
         if (ret == ESP_OK) {
             printf("MJPEG player started successfully from embedded video!\n");
+            video_ready = true;
         } else {
             printf("Failed to start MJPEG player from embedded video: %s\n", esp_err_to_name(ret));
-            printf("Falling back to SD card...\n");
-            
-            // Fallback to SD card
-            if (SDCard_Size > 0) {
-                const char *video_file = "/sdcard/bruce.mjpeg";
-                ret = mjpeg_player_play(video_file, true);
-                if (ret == ESP_OK) {
-                    printf("MJPEG player started from SD card!\n");
-                } else {
-                    printf("Failed to start MJPEG player from SD card: %s\n", esp_err_to_name(ret));
-                }
-            }
-        }
-    } else if (SDCard_Size > 0) {
-        // No embedded video, try SD card
-        printf("No embedded video found, trying SD card...\n");
-        const char *video_file = "/sdcard/bruce.mjpeg";
-        esp_err_t ret = mjpeg_player_play(video_file, true);
-        if (ret == ESP_OK) {
-            printf("MJPEG player started from SD card!\n");
-        } else {
-            printf("Failed to start MJPEG player: %s\n", esp_err_to_name(ret));
-            printf("Please ensure bruce.mjpeg exists in the SD card root directory.\n");
         }
     } else {
-        printf("No video source available (no embedded video, SD card not initialized)\n");
+        printf("No embedded video found\n");
+    }
+    
+    // Play bruce.wav from embedded audio (flash)
+    // Embedded audio symbols (from CMakeLists.txt target_add_binary_data)
+    extern const char bruce_wav_start[] asm("_binary_bruce_wav_start");
+    extern const char bruce_wav_end[] asm("_binary_bruce_wav_end");
+    
+    size_t embedded_audio_size = bruce_wav_end - bruce_wav_start;
+    
+    if (audio_ret == ESP_OK && embedded_audio_size > 0) {
+        printf("Found embedded audio (size: %zu bytes), preparing to play from flash...\n", embedded_audio_size);
+        esp_err_t ret = audio_player_play(
+            (const uint8_t *)bruce_wav_start,
+            embedded_audio_size,
+            true  // Loop to match video
+        );
+        
+        if (ret == ESP_OK) {
+            printf("Audio playback started successfully from embedded flash!\n");
+            audio_ready = true;
+        } else {
+            printf("Failed to start audio playback from flash: %s\n", esp_err_to_name(ret));
+        }
+    } else {
+        printf("No embedded audio found\n");
+    }
+    
+    // Log playback status
+    if (video_ready && audio_ready) {
+        printf("Starting synchronized playback...\n");
+    } else {
+        printf("Warning: Playback status - video: %s, audio: %s\n", 
+               video_ready ? "ready" : "not ready",
+               audio_ready ? "ready" : "not ready");
     }
     
     printf("All demos initialized. Running...\n");

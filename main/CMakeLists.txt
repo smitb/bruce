@@ -5,6 +5,8 @@ idf_component_register(
                               "SD_Card/SD_SPI.c"
                               "RGB/RGB.c"
                               "MJPEG_Player/MJPEG_Player.c"
+                              "Audio_Player/Audio_Player.c"
+                              # "Sync/AV_Sync.c"  # No longer needed - players sync naturally
                               # "Wireless/Wireless.c"
 
                          INCLUDE_DIRS 
@@ -13,6 +15,8 @@ idf_component_register(
                               "./SD_Card"
                               "./RGB" 
                               "./MJPEG_Player"
+                              "./Audio_Player"
+                              # "./Sync"  # No longer needed
                               # "./Wireless"
                               "."
                        )
@@ -21,5 +25,12 @@ idf_component_register(
 # The video will be accessible as _binary_bruce_mjpeg_start and _binary_bruce_mjpeg_end
 target_add_binary_data(${COMPONENT_LIB} 
     "${CMAKE_CURRENT_SOURCE_DIR}/../media/bruce.mjpeg" 
+    TEXT
+)
+
+# Embed audio file as binary data
+# The audio will be accessible as _binary_bruce_wav_start and _binary_bruce_wav_end
+target_add_binary_data(${COMPONENT_LIB} 
+    "${CMAKE_CURRENT_SOURCE_DIR}/../media/bruce.wav" 
     TEXT
 )

@@ -1,7 +1,5 @@
 #include "MJPEG_Player.h"
-#include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -121,10 +119,9 @@ static void print_and_reset_stats(void) {
 #define JPEG_SOI_MARKER  0xFFD8  // Start of Image
 #define JPEG_EOI_MARKER  0xFFD9  // End of Image
 
-// Playback context - supports both file and memory-based playback
+// Playback context - only memory-based playback (embedded in flash)
 typedef struct {
-    const char *filename;      // NULL if using memory
-    const uint8_t *memory_data; // NULL if using file
+    const uint8_t *memory_data; // Pointer to MJPEG data in flash
     size_t memory_size;         // Size of memory data
     bool loop;
 } playback_context_t;
@@ -141,21 +138,14 @@ static jpeg_dec_handle_t jpeg_dec_handle = NULL;
  */
 static void mjpeg_player_task(void *pvParameters) {
     playback_context_t *ctx = (playback_context_t *)pvParameters;
-    const char *filename = ctx->filename;
     const uint8_t *memory_data = ctx->memory_data;
     size_t memory_size = ctx->memory_size;
     bool loop = ctx->loop;
     
-    FILE *file = NULL;
     uint8_t *jpeg_buffer = NULL;
-    size_t jpeg_buffer_size = 128 * 1024;  // 128KB buffer - larger buffer reduces file read frequency
-    bool use_memory = (memory_data != NULL);
+    size_t jpeg_buffer_size = 128 * 1024;  // 128KB buffer
     
-    if (use_memory) {
-        ESP_LOGI(TAG, "Starting MJPEG player task from memory (size: %zu bytes)", memory_size);
-    } else {
-        ESP_LOGI(TAG, "Starting MJPEG player task for: %s", filename);
-    }
+    ESP_LOGI(TAG, "Starting MJPEG player task from memory (size: %zu bytes)", memory_size);
     
     // Allocate JPEG input buffer - larger buffer means fewer file reads
     jpeg_buffer = (uint8_t *)heap_caps_malloc(jpeg_buffer_size, MALLOC_CAP_DMA);
@@ -188,17 +178,10 @@ static void mjpeg_player_task(void *pvParameters) {
     while (is_playing) {
         size_t memory_pos = 0;  // Current position in memory buffer (for memory-based playback)
         
-        if (use_memory) {
-            ESP_LOGI(TAG, "Playing MJPEG from memory (size: %zu bytes)", memory_size);
-        } else {
-            // Open file
-            file = fopen(filename, "rb");
-            if (file == NULL) {
-                ESP_LOGE(TAG, "Failed to open file: %s", filename);
-                break;
-            }
-            ESP_LOGI(TAG, "Playing MJPEG file: %s", filename);
-        }
+        // Video uses simple per-frame timing (doesn't depend on AV sync timer)
+        // Audio manages sync timer independently for its own pacing
+        
+        ESP_LOGI(TAG, "Playing MJPEG from memory (size: %zu bytes)", memory_size);
         
         // Reset performance statistics for this playback session
         memset(&perf_stats, 0, sizeof(perf_stats_t));
@@ -208,62 +191,37 @@ static void mjpeg_player_task(void *pvParameters) {
         
         // Read and display frames - use decoder's consumed bytes for frame detection!
         // MJPEG files start with a JPEG frame immediately, no need to search for markers
+        uint32_t current_frame = 0;
+        
         while (is_playing) {
             int64_t frame_start_us = esp_timer_get_time();
             int64_t buffer_copy_time_us = 0;
             
-            // Fill buffer with data - from memory or file
+            // Fill buffer with data from memory (flash)
             int64_t file_read_start_us = esp_timer_get_time();
             size_t available_bytes = buffer_pos;
             
-            if (use_memory) {
-                // Memory-based playback: copy directly from memory buffer
-                // Only copy when buffer is less than 75% full (same logic as file reads)
-                // This prevents unnecessary copying and tight loops
-                if (memory_pos < memory_size && buffer_pos < (jpeg_buffer_size * 3 / 4)) {
-                    size_t free_space = jpeg_buffer_size - buffer_pos;
-                    size_t remaining = memory_size - memory_pos;
-                    // Copy in 16KB chunks max to prevent blocking watchdog
-                    size_t max_copy = 16 * 1024;
-                    size_t to_copy = (free_space < remaining) ? free_space : remaining;
-                    if (to_copy > max_copy) {
-                        to_copy = max_copy;
-                    }
-                    
-                    if (to_copy > 0) {
-                        memcpy(jpeg_buffer + buffer_pos, memory_data + memory_pos, to_copy);
-                        buffer_pos += to_copy;
-                        memory_pos += to_copy;
-                        available_bytes = buffer_pos;
-                        
-                        // Yield after memory copy to prevent watchdog timeout
-                        vTaskDelay(1);  // Yield to IDLE task
-                    }
+            // Memory-based playback: copy directly from memory buffer
+            // Only copy when buffer is less than 75% full
+            // This prevents unnecessary copying and tight loops
+            if (memory_pos < memory_size && buffer_pos < (jpeg_buffer_size * 3 / 4)) {
+                size_t free_space = jpeg_buffer_size - buffer_pos;
+                size_t remaining = memory_size - memory_pos;
+                // Copy in 16KB chunks max to prevent blocking watchdog
+                size_t max_copy = 16 * 1024;
+                size_t to_copy = (free_space < remaining) ? free_space : remaining;
+                if (to_copy > max_copy) {
+                    to_copy = max_copy;
                 }
                 
-                // Check for end of data
-                if (memory_pos >= memory_size && buffer_pos == 0) {
-                    // End of memory data
-                    break;
-                }
-            } else {
-                // File-based playback: read from SD card
-                // Only read if buffer is less than 75% full AND we have space
-                // Use very small chunks (8KB max) to prevent long blocking reads
-                if (buffer_pos < (jpeg_buffer_size * 3 / 4) && buffer_pos < jpeg_buffer_size) {
-                    size_t free_space = jpeg_buffer_size - buffer_pos;
-                    // Limit read to 8KB max per frame to prevent long blocking (405ms -> <100ms)
-                    size_t max_read_per_frame = 8 * 1024;  // 8KB max per frame
-                    size_t to_read = (free_space < max_read_per_frame) ? free_space : max_read_per_frame;
+                if (to_copy > 0) {
+                    memcpy(jpeg_buffer + buffer_pos, memory_data + memory_pos, to_copy);
+                    buffer_pos += to_copy;
+                    memory_pos += to_copy;
+                    available_bytes = buffer_pos;
                     
-                    size_t bytes_read = fread(jpeg_buffer + buffer_pos, 1, to_read, file);
-                    
-                    if (bytes_read == 0 && buffer_pos == 0) {
-                        // End of file
-                        break;
-                    }
-                    
-                    available_bytes = buffer_pos + bytes_read;
+                    // Yield after memory copy to prevent watchdog timeout
+                    vTaskDelay(1);  // Yield to IDLE task
                 }
             }
             
@@ -278,8 +236,43 @@ static void mjpeg_player_task(void *pvParameters) {
                 perf_stats.max_file_read_us = file_read_time_us;
             }
             
+            // NOTE: Removed pre-decode sync wait - it caused infinite loops when audio reset sync
+            // The frame timing at the end of the loop handles pacing adequately
+            
             if (available_bytes < 4) {
-                // Not enough data for a JPEG header
+                // Not enough data for a JPEG header - try to get more data from memory
+                if (memory_pos < memory_size && buffer_pos < jpeg_buffer_size) {
+                    size_t remaining = memory_size - memory_pos;
+                    size_t free_space = jpeg_buffer_size - buffer_pos;
+                    size_t to_copy = (free_space < remaining) ? free_space : remaining;
+                    if (to_copy > 0) {
+                        memcpy(jpeg_buffer + buffer_pos, memory_data + memory_pos, to_copy);
+                        buffer_pos += to_copy;
+                        memory_pos += to_copy;
+                        available_bytes = buffer_pos;
+                        // Try again with new data
+                        continue;
+                    }
+                }
+                
+                // Only break if we've exhausted memory AND buffer is empty AND we've tried to decode
+                // This ensures we don't exit prematurely when there's still valid data in the buffer
+                if (memory_pos >= memory_size && buffer_pos == 0) {
+                    // No more data available - end of video
+                    ESP_LOGI(TAG, "End of video: insufficient data for next frame (memory_pos=%zu/%zu, buffer_pos=%zu, frame=%lu)", 
+                             memory_pos, memory_size, buffer_pos, current_frame);
+                    break;
+                }
+                
+                // If we have some data but not enough for a header, and memory is exhausted,
+                // this might be trailing data - try to process it or skip it
+                if (memory_pos >= memory_size && buffer_pos > 0 && buffer_pos < 4) {
+                    // Less than 4 bytes remaining - likely trailing data, skip it
+                    ESP_LOGD(TAG, "Skipping trailing data: %zu bytes", buffer_pos);
+                    buffer_pos = 0;
+                    break;
+                }
+                
                 buffer_pos = available_bytes;
                 // Yield to prevent watchdog timeout when waiting for more data
                 vTaskDelay(1);
@@ -306,8 +299,16 @@ static void mjpeg_player_task(void *pvParameters) {
             int64_t header_parse_time_us = esp_timer_get_time() - header_parse_start_us;
             
             if (decode_ret != JPEG_ERR_OK) {
-                ESP_LOGW(TAG, "Failed to parse JPEG header: error code %d", decode_ret);
-                // Skip a byte and try again (might be garbage data)
+                ESP_LOGW(TAG, "Failed to parse JPEG header: error code %d (available_bytes=%zu, memory_pos=%zu/%zu)", 
+                         decode_ret, available_bytes, memory_pos, memory_size);
+                
+                // If we've exhausted memory and decode fails with minimal data, we're at the end
+                if (memory_pos >= memory_size && available_bytes < 4) {
+                    ESP_LOGI(TAG, "End of video: decode failed and no more data available (frame=%lu)", current_frame);
+                    break;
+                }
+                
+                // Skip a byte and try again (might be garbage data or end marker)
                 if (available_bytes > 1) {
                     int64_t copy_start_us = esp_timer_get_time();
                     memmove(jpeg_buffer, jpeg_buffer + 1, available_bytes - 1);
@@ -315,6 +316,11 @@ static void mjpeg_player_task(void *pvParameters) {
                     buffer_pos = available_bytes - 1;
                 } else {
                     buffer_pos = 0;
+                    // If buffer is empty and we can't get more data, we're done
+                    if (memory_pos >= memory_size) {
+                        ESP_LOGI(TAG, "End of video: no more data after decode failure (frame=%lu)", current_frame);
+                        break;
+                    }
                 }
                 // Yield to prevent watchdog timeout when skipping garbage data
                 vTaskDelay(1);
@@ -453,43 +459,65 @@ static void mjpeg_player_task(void *pvParameters) {
             }
             
             perf_stats.frame_count++;
+            current_frame++;
             
-            // Small delay to control frame rate (adjust for desired FPS)
-            // This also yields to IDLE task to prevent watchdog timeout
-            vTaskDelay(pdMS_TO_TICKS(33));  // ~30 FPS
+            // Check if we've exhausted all data after processing this frame
+            // Only break if memory is exhausted AND buffer is empty (no more frames possible)
+            // This ensures we process all frames, including the last one
+            // IMPORTANT: Check this BEFORE sync wait to prevent hanging
+            if (memory_pos >= memory_size && buffer_pos == 0) {
+                ESP_LOGI(TAG, "End of video: all data processed (memory_pos=%zu/%zu, frame=%lu)", 
+                         memory_pos, memory_size, current_frame);
+                break;  // Exit inner loop immediately - don't wait for sync
+            }
+            
+            // Simple per-frame rate limiting for 12 FPS
+            // Skip waiting if at end of data to prevent hanging
+            if (memory_pos >= memory_size && buffer_pos == 0) {
+                break;  // At end, exit immediately
+            }
+            
+            // Calculate how long to wait based on how long this frame took
+            // Target: 83.33ms per frame (12 FPS)
+            // frame_time_us already measured how long processing took
+            const int64_t target_frame_us = 83333;  // 12 FPS = 83.33ms
+            int64_t wait_time_us = target_frame_us - frame_time_us;
+            
+            if (wait_time_us > 1000) {
+                // Frame processed faster than target - wait the difference
+                vTaskDelay(pdMS_TO_TICKS(wait_time_us / 1000));
+            } else {
+                // Frame took longer than target - just yield to prevent watchdog
+                vTaskDelay(1);
+            }
         }
+        
+        // Inner loop ended - we've processed all frames or hit end of data
+        ESP_LOGI(TAG, "Video inner loop ended: processed %lu frames, memory_pos=%zu/%zu, buffer_pos=%zu", 
+                 current_frame, memory_pos, memory_size, buffer_pos);
         
         // Yield to IDLE task to prevent watchdog timeout
-        // This is especially important for memory-based playback
         vTaskDelay(1);
-        
-        if (file) {
-            fclose(file);
-            file = NULL;
-        }
-        
-        // Reset memory position for looping
-        if (use_memory) {
-            memory_pos = 0;
-        }
         
         // Print performance statistics after this playback
         print_and_reset_stats();
         
-        if (!loop) {
+        // Check if we should loop - must check is_playing and loop flag
+        if (!loop || !is_playing) {
+            ESP_LOGI(TAG, "Video playback complete (loop=%d, is_playing=%d)", loop, is_playing);
             break;
         }
         
-        ESP_LOGI(TAG, "Looping video...");
-        vTaskDelay(pdMS_TO_TICKS(100));
+        ESP_LOGI(TAG, "Looping video... (is_playing=%d, loop=%d)", is_playing, loop);
+        
+        // Video uses simple per-frame timing - no sync reset needed
+        // Just yield briefly before starting next loop
+        vTaskDelay(1);
+        
+        // Continue to next iteration of outer loop (which resets memory_pos)
     }
     
-    // Cleanup
-    if (file) {
-        fclose(file);
-    }
-    
-    // Free playback context
+    // Cleanup - Free playback context
     if (ctx) {
         free(ctx);
     }
@@ -520,58 +548,7 @@ esp_err_t mjpeg_player_init(void) {
     return ESP_OK;
 }
 
-esp_err_t mjpeg_player_play(const char *filename, bool loop) {
-    if (is_playing) {
-        ESP_LOGW(TAG, "Player already playing, stopping first");
-        mjpeg_player_stop();
-        vTaskDelay(pdMS_TO_TICKS(100));  // Wait for task to stop
-    }
-    
-    // Check if file exists
-    struct stat file_stat;
-    if (stat(filename, &file_stat) != 0) {
-        ESP_LOGE(TAG, "File not found: %s", filename);
-        return ESP_ERR_NOT_FOUND;
-    }
-    
-    ESP_LOGI(TAG, "Starting playback: %s (size: %ld bytes)", filename, file_stat.st_size);
-    
-    // Allocate playback context
-    playback_context_t *ctx = (playback_context_t *)malloc(sizeof(playback_context_t));
-    if (ctx == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate playback context");
-        return ESP_ERR_NO_MEM;
-    }
-    
-    ctx->filename = filename;
-    ctx->memory_data = NULL;
-    ctx->memory_size = 0;
-    ctx->loop = loop;
-    
-    is_playing = true;
-    
-    // Create player task
-    // Use xTaskCreate for single-core compatibility (ESP32-C6 only has core 0)
-    BaseType_t ret = xTaskCreate(
-        mjpeg_player_task,
-        "mjpeg_player",
-        8192,  // Stack size
-        (void *)ctx,
-        5,     // Priority
-        &player_task_handle
-    );
-    
-    if (ret != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create player task");
-        free(ctx);
-        is_playing = false;
-        return ESP_ERR_NO_MEM;
-    }
-    
-    return ESP_OK;
-}
-
-esp_err_t mjpeg_player_play_from_memory(const uint8_t *data, size_t size, bool loop) {
+esp_err_t mjpeg_player_play(const uint8_t *data, size_t size, bool loop) {
     if (is_playing) {
         ESP_LOGW(TAG, "Player already playing, stopping first");
         mjpeg_player_stop();
@@ -592,7 +569,6 @@ esp_err_t mjpeg_player_play_from_memory(const uint8_t *data, size_t size, bool l
         return ESP_ERR_NO_MEM;
     }
     
-    ctx->filename = NULL;
     ctx->memory_data = data;
     ctx->memory_size = size;
     ctx->loop = loop;

@@ -11,23 +11,14 @@
 esp_err_t mjpeg_player_init(void);
 
 /**
- * @brief Play an MJPEG file from SD card or embedded binary
+ * @brief Play an MJPEG from memory buffer (embedded in flash)
  * 
- * @param filename Path to MJPEG file (e.g., "/sdcard/bruce.mjpeg") or NULL for embedded video
- * @param loop If true, loop the video continuously
- * @return esp_err_t ESP_OK on success
- */
-esp_err_t mjpeg_player_play(const char *filename, bool loop);
-
-/**
- * @brief Play an MJPEG from memory buffer (for embedded videos)
- * 
- * @param data Pointer to MJPEG data in memory
+ * @param data Pointer to MJPEG data in memory (must be in flash)
  * @param size Size of MJPEG data in bytes
  * @param loop If true, loop the video continuously
  * @return esp_err_t ESP_OK on success
  */
-esp_err_t mjpeg_player_play_from_memory(const uint8_t *data, size_t size, bool loop);
+esp_err_t mjpeg_player_play(const uint8_t *data, size_t size, bool loop);
 
 /**
  * @brief Stop the current video playback
