@@ -6,6 +6,7 @@ idf_component_register(
                               "RGB/RGB.c"
                               "MJPEG_Player/MJPEG_Player.c"
                               "Audio_Player/Audio_Player.c"
+                              "Media_Cache/Media_Cache.c"
                               # "Sync/AV_Sync.c"  # No longer needed - players sync naturally
                               # "Wireless/Wireless.c"
 
@@ -16,6 +17,7 @@ idf_component_register(
                               "./RGB" 
                               "./MJPEG_Player"
                               "./Audio_Player"
+                              "./Media_Cache"
                               # "./Sync"  # No longer needed
                               # "./Wireless"
                               "."

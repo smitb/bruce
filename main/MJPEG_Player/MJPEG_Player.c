@@ -123,7 +123,6 @@ static void print_and_reset_stats(void) {
 typedef struct {
     const uint8_t *memory_data; // Pointer to MJPEG data in flash
     size_t memory_size;         // Size of memory data
-    bool loop;
 } playback_context_t;
 
 // Frame buffer for decoded JPEG
@@ -140,12 +139,14 @@ static void mjpeg_player_task(void *pvParameters) {
     playback_context_t *ctx = (playback_context_t *)pvParameters;
     const uint8_t *memory_data = ctx->memory_data;
     size_t memory_size = ctx->memory_size;
-    bool loop = ctx->loop;
     
     uint8_t *jpeg_buffer = NULL;
     size_t jpeg_buffer_size = 128 * 1024;  // 128KB buffer
     
     ESP_LOGI(TAG, "Starting MJPEG player task from memory (size: %zu bytes)", memory_size);
+    
+    // Turn on screen backlight
+    BK_Light(100);  // Full brightness
     
     // Allocate JPEG input buffer - larger buffer means fewer file reads
     jpeg_buffer = (uint8_t *)heap_caps_malloc(jpeg_buffer_size, MALLOC_CAP_DMA);
@@ -175,25 +176,22 @@ static void mjpeg_player_task(void *pvParameters) {
         return;
     }
     
+    // Single playback - no looping (looping is handled by main.c)
+    size_t memory_pos = 0;  // Current position in memory buffer
+    
+    ESP_LOGI(TAG, "Playing MJPEG from memory (size: %zu bytes)", memory_size);
+    
+    // Reset performance statistics for this playback session
+    memset(&perf_stats, 0, sizeof(perf_stats_t));
+    
+    // Buffer management: we maintain a sliding window
+    size_t buffer_pos = 0;  // Current amount of valid data in buffer
+    
+    // Read and display frames - use decoder's consumed bytes for frame detection!
+    // MJPEG files start with a JPEG frame immediately, no need to search for markers
+    uint32_t current_frame = 0;
+    
     while (is_playing) {
-        size_t memory_pos = 0;  // Current position in memory buffer (for memory-based playback)
-        
-        // Video uses simple per-frame timing (doesn't depend on AV sync timer)
-        // Audio manages sync timer independently for its own pacing
-        
-        ESP_LOGI(TAG, "Playing MJPEG from memory (size: %zu bytes)", memory_size);
-        
-        // Reset performance statistics for this playback session
-        memset(&perf_stats, 0, sizeof(perf_stats_t));
-        
-        // Buffer management: we maintain a sliding window
-        size_t buffer_pos = 0;  // Current amount of valid data in buffer
-        
-        // Read and display frames - use decoder's consumed bytes for frame detection!
-        // MJPEG files start with a JPEG frame immediately, no need to search for markers
-        uint32_t current_frame = 0;
-        
-        while (is_playing) {
             int64_t frame_start_us = esp_timer_get_time();
             int64_t buffer_copy_time_us = 0;
             
@@ -483,39 +481,28 @@ static void mjpeg_player_task(void *pvParameters) {
             const int64_t target_frame_us = 83333;  // 12 FPS = 83.33ms
             int64_t wait_time_us = target_frame_us - frame_time_us;
             
-            if (wait_time_us > 1000) {
-                // Frame processed faster than target - wait the difference
-                vTaskDelay(pdMS_TO_TICKS(wait_time_us / 1000));
-            } else {
-                // Frame took longer than target - just yield to prevent watchdog
-                vTaskDelay(1);
-            }
+        if (wait_time_us > 1000) {
+            // Frame processed faster than target - wait the difference
+            vTaskDelay(pdMS_TO_TICKS(wait_time_us / 1000));
+        } else {
+            // Frame took longer than target - just yield to prevent watchdog
+            vTaskDelay(1);
         }
-        
-        // Inner loop ended - we've processed all frames or hit end of data
-        ESP_LOGI(TAG, "Video inner loop ended: processed %lu frames, memory_pos=%zu/%zu, buffer_pos=%zu", 
-                 current_frame, memory_pos, memory_size, buffer_pos);
-        
-        // Yield to IDLE task to prevent watchdog timeout
-        vTaskDelay(1);
-        
-        // Print performance statistics after this playback
-        print_and_reset_stats();
-        
-        // Check if we should loop - must check is_playing and loop flag
-        if (!loop || !is_playing) {
-            ESP_LOGI(TAG, "Video playback complete (loop=%d, is_playing=%d)", loop, is_playing);
-            break;
-        }
-        
-        ESP_LOGI(TAG, "Looping video... (is_playing=%d, loop=%d)", is_playing, loop);
-        
-        // Video uses simple per-frame timing - no sync reset needed
-        // Just yield briefly before starting next loop
-        vTaskDelay(1);
-        
-        // Continue to next iteration of outer loop (which resets memory_pos)
     }
+    
+    // Playback ended - we've processed all frames or hit end of data
+    ESP_LOGI(TAG, "Video playback ended: processed %lu frames, memory_pos=%zu/%zu, buffer_pos=%zu", 
+             current_frame, memory_pos, memory_size, buffer_pos);
+    
+    // Yield to IDLE task to prevent watchdog timeout
+    vTaskDelay(1);
+    
+    // Print performance statistics for this playback
+    print_and_reset_stats();
+    
+    // Turn off screen after playback
+    BK_Light(0);  // Turn off backlight
+    ESP_LOGI(TAG, "Screen turned off");
     
     // Cleanup - Free playback context
     if (ctx) {
@@ -533,9 +520,6 @@ static void mjpeg_player_task(void *pvParameters) {
         jpeg_dec_handle = NULL;
     }
     
-    // Print any remaining statistics (in case playback was stopped mid-loop)
-    print_and_reset_stats();
-    
     is_playing = false;
     player_task_handle = NULL;
     ESP_LOGI(TAG, "MJPEG player task ended");
@@ -548,7 +532,7 @@ esp_err_t mjpeg_player_init(void) {
     return ESP_OK;
 }
 
-esp_err_t mjpeg_player_play(const uint8_t *data, size_t size, bool loop) {
+esp_err_t mjpeg_player_play(const uint8_t *data, size_t size) {
     if (is_playing) {
         ESP_LOGW(TAG, "Player already playing, stopping first");
         mjpeg_player_stop();
@@ -571,7 +555,6 @@ esp_err_t mjpeg_player_play(const uint8_t *data, size_t size, bool loop) {
     
     ctx->memory_data = data;
     ctx->memory_size = size;
-    ctx->loop = loop;
     
     is_playing = true;
     

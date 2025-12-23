@@ -48,11 +48,30 @@ void RGB_Init(void)
     /* Set all LED off to clear all pixels */
     led_strip_clear(led_strip);
 }
-void Set_RGB( uint8_t red_val, uint8_t green_val, uint8_t blue_val)
+void Set_RGB(uint8_t red_val, uint8_t green_val, uint8_t blue_val)
 {
     /* Set the LED pixel using RGB from 0 (0%) to 255 (100%) for each color */
     led_strip_set_pixel(led_strip, 0, red_val, green_val, blue_val);
     /* Refresh the strip to send data */
+    led_strip_refresh(led_strip);
+}
+
+void Set_RGB_From_Data(uint8_t index, uint8_t brightness)
+{
+    /* Set LED using color from RGB_Data array with brightness multiplier */
+    if (index >= RGB_DATA_SIZE) {
+        index = index % RGB_DATA_SIZE;
+    }
+    uint8_t r = (RGB_Data[index][0] * brightness) / 64;
+    uint8_t g = (RGB_Data[index][1] * brightness) / 64;
+    uint8_t b = (RGB_Data[index][2] * brightness) / 64;
+    led_strip_set_pixel(led_strip, 0, r, g, b);
+    led_strip_refresh(led_strip);
+}
+
+void RGB_Off(void)
+{
+    led_strip_set_pixel(led_strip, 0, 0, 0, 0);
     led_strip_refresh(led_strip);
 }
 

@@ -1,0 +1,10 @@
+# ESP-IDF Partition Table for ESP32-C6 Video Player with Runtime Media Storage
+# Name,   Type, SubType, Offset,  Size, Flags
+# Notes: 4MB flash = 0x400000 bytes total
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x1A0000,
+# Media partition for video+audio: 768KB should be plenty for both files
+# Located after the factory app partition
+media,    data, 0x40,    0x1B0000, 0xC0000,
+

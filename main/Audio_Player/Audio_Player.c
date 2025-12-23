@@ -22,7 +22,6 @@ static i2s_data_bit_width_t current_bits_per_sample = I2S_DATA_BIT_WIDTH_8BIT;
 typedef struct {
     const uint8_t *memory_data; // Pointer to WAV data in flash
     size_t memory_size;         // Size of memory data
-    bool loop;
     wav_header_t wav_header;
     const uint8_t *audio_buffer;  // Pointer to audio data in flash (points to memory_data + offset)
     size_t audio_buffer_size;
@@ -234,53 +233,45 @@ static void audio_player_task(void *pvParameters) {
 
     // No intermediate buffer needed - write directly from flash to I2S DMA
     // I2S DMA will handle the transfer efficiently, eliminating memcpy overhead
+    // Single playback - no looping (looping is handled by main.c)
 
-    do {
-        size_t total_bytes_written = 0;
+    size_t total_bytes_written = 0;
+    
+    ESP_LOGI(TAG, "Starting playback...");
+    ESP_LOGI(TAG, "Audio buffer size: %zu bytes", ctx->audio_buffer_size);
+    
+    // Calculate bytes per sample (mono only) - do once
+    uint8_t bytes_per_sample = ctx->wav_header.bits_per_sample / 8;
+
+    // Play audio data from memory buffer
+    // I2S hardware handles timing at the configured sample rate (16000 Hz)
+    // No sync needed - audio plays at its natural rate from the I2S clock
+    while (is_playing && total_bytes_written < ctx->audio_buffer_size) {
+        // Calculate how many bytes to read from memory buffer
+        // Convert DMA buffer length (samples) to bytes for our calculation
+        size_t remaining = ctx->audio_buffer_size - total_bytes_written;
+        size_t dma_buf_bytes = I2S_DMA_BUF_LEN * bytes_per_sample;  // Convert samples to bytes
+        size_t bytes_to_read = (dma_buf_bytes < remaining) ? dma_buf_bytes : remaining;
         
-        ESP_LOGI(TAG, "Starting playback...");
-        ESP_LOGI(TAG, "Audio buffer size: %zu bytes", ctx->audio_buffer_size);
+        // Write directly to I2S from flash buffer - I2S DMA will handle the transfer
+        // This eliminates the memcpy overhead
+        size_t bytes_written_local = 0;
+        esp_err_t write_ret = i2s_channel_write(tx_handle, 
+                                                ctx->audio_buffer + total_bytes_written, 
+                                                bytes_to_read, 
+                                                &bytes_written_local, 
+                                                portMAX_DELAY);
+        if (write_ret != ESP_OK) {
+            ESP_LOGE(TAG, "I2S write failed: %s", esp_err_to_name(write_ret));
+            break;
+        }
+        total_bytes_written += bytes_written_local;
         
-        // Calculate bytes per sample (mono only) - do once
-        uint8_t bytes_per_sample = ctx->wav_header.bits_per_sample / 8;
+        // No explicit delay needed - i2s_channel_write with portMAX_DELAY blocks
+        // until DMA buffer has space, which naturally paces playback at sample rate
+    }
 
-        // Play audio data from memory buffer
-        // I2S hardware handles timing at the configured sample rate (16000 Hz)
-        // No sync needed - audio plays at its natural rate from the I2S clock
-        while (is_playing && total_bytes_written < ctx->audio_buffer_size) {
-            // Calculate how many bytes to read from memory buffer
-            // Convert DMA buffer length (samples) to bytes for our calculation
-            size_t remaining = ctx->audio_buffer_size - total_bytes_written;
-            size_t dma_buf_bytes = I2S_DMA_BUF_LEN * bytes_per_sample;  // Convert samples to bytes
-            size_t bytes_to_read = (dma_buf_bytes < remaining) ? dma_buf_bytes : remaining;
-            
-            // Write directly to I2S from flash buffer - I2S DMA will handle the transfer
-            // This eliminates the memcpy overhead
-            size_t bytes_written_local = 0;
-            esp_err_t write_ret = i2s_channel_write(tx_handle, 
-                                                    ctx->audio_buffer + total_bytes_written, 
-                                                    bytes_to_read, 
-                                                    &bytes_written_local, 
-                                                    portMAX_DELAY);
-            if (write_ret != ESP_OK) {
-                ESP_LOGE(TAG, "I2S write failed: %s", esp_err_to_name(write_ret));
-                break;
-            }
-            total_bytes_written += bytes_written_local;
-            
-            // No explicit delay needed - i2s_channel_write with portMAX_DELAY blocks
-            // until DMA buffer has space, which naturally paces playback at sample rate
-        }
-
-        ESP_LOGI(TAG, "Playback completed. Total bytes: %zu", total_bytes_written);
-
-        // If looping and still playing, continue (minimal delay for efficiency)
-        if (ctx->loop && is_playing) {
-            ESP_LOGI(TAG, "Looping audio...");
-            vTaskDelay(1);  // Minimal delay to prevent tight loop
-        }
-
-    } while (ctx->loop && is_playing);
+    ESP_LOGI(TAG, "Playback completed. Total bytes: %zu", total_bytes_written);
 
 cleanup:
     // audio_buffer points to flash memory (const), so no need to free
@@ -367,7 +358,7 @@ esp_err_t audio_player_init(void) {
     return ESP_OK;
 }
 
-esp_err_t audio_player_play(const uint8_t *data, size_t size, bool loop) {
+esp_err_t audio_player_play(const uint8_t *data, size_t size) {
     if (!i2s_initialized) {
         ESP_LOGE(TAG, "Audio player not initialized. Call audio_player_init() first.");
         return ESP_ERR_INVALID_STATE;
@@ -384,8 +375,7 @@ esp_err_t audio_player_play(const uint8_t *data, size_t size, bool loop) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    ESP_LOGI(TAG, "Starting playback from memory (size: %zu bytes, loop: %s)", 
-             size, loop ? "yes" : "no");
+    ESP_LOGI(TAG, "Starting playback from memory (size: %zu bytes)", size);
 
     // Allocate playback context
     playback_context_t *ctx = (playback_context_t *)malloc(sizeof(playback_context_t));
@@ -396,7 +386,6 @@ esp_err_t audio_player_play(const uint8_t *data, size_t size, bool loop) {
 
     ctx->memory_data = data;
     ctx->memory_size = size;
-    ctx->loop = loop;
     ctx->audio_buffer = NULL;  // Will be set in playback task
     ctx->audio_buffer_size = 0;
 
