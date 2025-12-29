@@ -7,6 +7,7 @@ idf_component_register(
                               "MJPEG_Player/MJPEG_Player.c"
                               "Audio_Player/Audio_Player.c"
                               "Media_Cache/Media_Cache.c"
+                              "Zigbee/Zigbee.c"
                               # "Sync/AV_Sync.c"  # No longer needed - players sync naturally
                               # "Wireless/Wireless.c"
 
@@ -18,6 +19,7 @@ idf_component_register(
                               "./MJPEG_Player"
                               "./Audio_Player"
                               "./Media_Cache"
+                              "./Zigbee"
                               # "./Sync"  # No longer needed
                               # "./Wireless"
                               "."

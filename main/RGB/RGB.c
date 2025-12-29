@@ -1,4 +1,6 @@
 #include "RGB.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static uint8_t RGB_Data[192][3] ={
     {64, 1, 0}, {63, 2, 0}, {62, 3, 0}, {61, 4, 0}, {60, 5, 0}, {59, 6, 0}, {58, 7, 0}, {57, 8, 0},
@@ -41,7 +43,6 @@ void RGB_Init(void)
     };
     led_strip_rmt_config_t rmt_config = {
         .resolution_hz = 10 * 1000 * 1000, // 10MHz
-        .flags.with_dma = false,
     };
     ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip));
 
@@ -88,13 +89,12 @@ void _RGB_Example(void *arg)
 }
 void RGB_Example(void)
 {
-    // RGB
-    xTaskCreatePinnedToCore(
+    // RGB - ESP32-C6 is single core, use xTaskCreate
+    xTaskCreate(
         _RGB_Example, 
         "RGB Demo",
         4096, 
         NULL, 
         4, 
-        NULL, 
-        0);
+        NULL);
 }

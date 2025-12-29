@@ -10,13 +10,10 @@
 #include "MJPEG_Player.h"
 #include "Audio_Player.h"
 #include "Media_Cache.h"
-#include "esp_random.h"
+#include "Zigbee.h"
 #include "esp_log.h"
 
 static const char *TAG = "MAIN";
-
-// RGB pulsating configuration
-#define RGB_COLOR_STEP_MS    30    // Time between color changes (controls speed)
 
 // Set to 1 to use flash cache (load from SD card once, play from flash)
 // Set to 0 to use embedded media (compile-time embedded in flash)
@@ -26,9 +23,110 @@ static const char *TAG = "MAIN";
 #define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
 #define SD_AUDIO_PATH "/sdcard/bruce.wav"
 
-// Random wait configuration between playback loops (in seconds)
-#define LOOP_WAIT_MIN_SEC  5
-#define LOOP_WAIT_MAX_SEC  15
+// Global media pointers for Zigbee-triggered playback
+static const uint8_t *g_video_data = NULL;
+static size_t g_video_size = 0;
+static const uint8_t *g_audio_data = NULL;
+static size_t g_audio_size = 0;
+static bool g_video_ready = false;
+static bool g_audio_ready = false;
+
+// Playback state
+static volatile bool g_playback_requested = false;
+
+// RGB cycling configuration during playback
+#define RGB_COLOR_STEP_MS    30    // Time between color changes
+
+/**
+ * @brief Playback task - handles video/audio playback with RGB cycling
+ * 
+ * This task runs when playback is requested via Zigbee.
+ * It plays video+audio while cycling the RGB LED, then turns off the switch.
+ */
+static void playback_task(void *arg)
+{
+    ESP_LOGI(TAG, "Playback task started");
+    
+    while (1) {
+        // Wait for playback request
+        while (!g_playback_requested) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        
+        ESP_LOGI(TAG, "Starting playback with RGB cycle...");
+        ESP_LOGI(TAG, "Media status: video_ready=%d (%zu bytes), audio_ready=%d (%zu bytes)",
+                 g_video_ready, g_video_size, g_audio_ready, g_audio_size);
+        g_playback_requested = false;
+        
+        // Start video playback
+        bool video_started = false;
+        bool audio_started = false;
+        
+        if (g_video_ready) {
+            esp_err_t ret = mjpeg_player_play(g_video_data, g_video_size);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to start video: %s", esp_err_to_name(ret));
+            } else {
+                ESP_LOGI(TAG, "Video playback started");
+                video_started = true;
+            }
+        }
+        
+        // Start audio playback
+        if (g_audio_ready) {
+            esp_err_t ret = audio_player_play(g_audio_data, g_audio_size);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to start audio: %s", esp_err_to_name(ret));
+            } else {
+                ESP_LOGI(TAG, "Audio playback started");
+                audio_started = true;
+            }
+        }
+        
+        // Wait a bit for player tasks to start
+        vTaskDelay(pdMS_TO_TICKS(100));
+        
+        // Only proceed if at least one player started
+        if (!video_started && !audio_started) {
+            ESP_LOGW(TAG, "No playback started - check media files");
+            RGB_Off();
+            zigbee_set_on_off(false);
+            continue;
+        }
+        
+        // Cycle RGB LED while video/audio is playing
+        uint8_t color_index = 0;
+        while (mjpeg_player_is_playing() || audio_player_is_playing()) {
+            Set_RGB_From_Data(color_index, 192);  // brightness = 192 (3x the base 64)
+            color_index++;
+            if (color_index >= RGB_DATA_SIZE) {
+                color_index = 0;
+            }
+            vTaskDelay(pdMS_TO_TICKS(RGB_COLOR_STEP_MS));
+        }
+        
+        // Playback complete - turn off LED and switch
+        ESP_LOGI(TAG, "Playback complete, turning off switch");
+        RGB_Off();
+        zigbee_set_on_off(false);  // Turn off the Zigbee switch
+    }
+}
+
+/**
+ * @brief Zigbee on/off callback - triggers video playback
+ * 
+ * Called when the Zigbee switch state changes.
+ * When ON: signals playback task to start
+ */
+static void zigbee_playback_callback(bool on)
+{
+    if (on) {
+        ESP_LOGI(TAG, "Zigbee ON received - requesting playback");
+        g_playback_requested = true;
+    } else {
+        ESP_LOGI(TAG, "Zigbee OFF received");
+    }
+}
 
 void app_main(void)
 {
@@ -38,6 +136,22 @@ void app_main(void)
     printf("Initializing RGB LED...\n");
     RGB_Init();
     RGB_Off();  // Start with LED off
+    
+    // Initialize and start Zigbee
+    printf("Initializing Zigbee...\n");
+    esp_err_t zb_ret = zigbee_init();
+    if (zb_ret == ESP_OK) {
+        zb_ret = zigbee_start();
+        if (zb_ret == ESP_OK) {
+            printf("Zigbee started! Put your coordinator in pairing mode.\n");
+            printf("LED will blink 3 times when joined to a network.\n");
+            printf("Control the LED via Zigbee On/Off commands.\n");
+        } else {
+            printf("Failed to start Zigbee: %s\n", esp_err_to_name(zb_ret));
+        }
+    } else {
+        printf("Failed to initialize Zigbee: %s\n", esp_err_to_name(zb_ret));
+    }
     
     // Initialize LCD
     printf("Initializing LCD...\n");
@@ -79,18 +193,6 @@ void app_main(void)
     // printf("Starting LVGL example...\n");
     // Lvgl_Example1();
     
-    // Start both players - they will stay in sync naturally:
-    // - Audio: I2S hardware plays at exact sample rate (16000 Hz)
-    // - Video: Per-frame timing targets 12 FPS (83.33ms/frame)
-    // Both are ~7.2 seconds from the same source, so they stay synchronized
-    bool video_ready = false;
-    bool audio_ready = false;
-    
-    const uint8_t *video_data = NULL;
-    size_t video_size = 0;
-    const uint8_t *audio_data = NULL;
-    size_t audio_size = 0;
-
 #if USE_FLASH_CACHE
     // === Flash Cache Mode ===
     // Load media from SD card to flash (if not already cached), then play from flash
@@ -129,11 +231,11 @@ void app_main(void)
         }
         
         // Get pointers to cached media
-        if (media_cache_get_video_ptr(&video_data, &video_size) == ESP_OK) {
-            printf("Video cached: %zu bytes at %p\n", video_size, video_data);
+        if (media_cache_get_video_ptr(&g_video_data, &g_video_size) == ESP_OK) {
+            printf("Video cached: %zu bytes at %p\n", g_video_size, g_video_data);
         }
-        if (media_cache_get_audio_ptr(&audio_data, &audio_size) == ESP_OK) {
-            printf("Audio cached: %zu bytes at %p\n", audio_size, audio_data);
+        if (media_cache_get_audio_ptr(&g_audio_data, &g_audio_size) == ESP_OK) {
+            printf("Audio cached: %zu bytes at %p\n", g_audio_size, g_audio_data);
         }
         
         // Print cache status
@@ -165,83 +267,49 @@ void app_main(void)
     extern const char bruce_wav_start[] asm("_binary_bruce_wav_start");
     extern const char bruce_wav_end[] asm("_binary_bruce_wav_end");
     
-    video_data = (const uint8_t *)bruce_mjpeg_start;
-    video_size = bruce_mjpeg_end - bruce_mjpeg_start;
-    audio_data = (const uint8_t *)bruce_wav_start;
-    audio_size = bruce_wav_end - bruce_wav_start;
+    g_video_data = (const uint8_t *)bruce_mjpeg_start;
+    g_video_size = bruce_mjpeg_end - bruce_mjpeg_start;
+    g_audio_data = (const uint8_t *)bruce_wav_start;
+    g_audio_size = bruce_wav_end - bruce_wav_start;
     
-    printf("Embedded video: %zu bytes\n", video_size);
-    printf("Embedded audio: %zu bytes\n", audio_size);
+    printf("Embedded video: %zu bytes\n", g_video_size);
+    printf("Embedded audio: %zu bytes\n", g_audio_size);
 #endif
     
-    // Check if we have media to play
-    video_ready = (video_data != NULL && video_size > 0);
-    audio_ready = (audio_ret == ESP_OK && audio_data != NULL && audio_size > 0);
+    // Check media status
+    g_video_ready = (g_video_data != NULL && g_video_size > 0);
+    g_audio_ready = (audio_ret == ESP_OK && g_audio_data != NULL && g_audio_size > 0);
     
-    if (!video_ready && !audio_ready) {
-        printf("No media available to play!\n");
-        while (1) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
-        }
-    }
+    // Register Zigbee callback for video playback
+    zigbee_register_on_off_callback(zigbee_playback_callback);
     
-    printf("\n=== Coordinated Playback Mode ===\n");
-    printf("Video: %s (%zu bytes)\n", video_ready ? "ready" : "not available", video_size);
-    printf("Audio: %s (%zu bytes)\n", audio_ready ? "ready" : "not available", audio_size);
-    printf("Random wait between loops: %d-%d seconds\n", LOOP_WAIT_MIN_SEC, LOOP_WAIT_MAX_SEC);
-    printf("\nStarting playback loop...\n");
+    // Create playback task (handles video/audio with RGB cycling)
+    xTaskCreate(playback_task, "playback", 4096, NULL, 5, NULL);
     
-    // Main playback loop - coordinated from here
-    uint32_t loop_count = 0;
+    printf("\n=== System Ready ===\n");
+    printf("Video: %s (%zu bytes)\n", g_video_ready ? "ready" : "not available", g_video_size);
+    printf("Audio: %s (%zu bytes)\n", g_audio_ready ? "ready" : "not available", g_audio_size);
+    printf("\n");
+    printf("Waiting for Zigbee commands...\n");
+    printf("  - Put your Zigbee coordinator in pairing mode\n");
+    printf("  - LED blinks 3x green when joined to network\n");
+    printf("  - Send ON to play bruce.mjpeg + bruce.wav (with RGB cycle)\n");
+    printf("  - Switch auto-turns OFF when playback finishes\n");
+    printf("\n");
+    
+    // Idle loop - Zigbee task runs in background and handles commands
     while (1) {
-        loop_count++;
-        ESP_LOGI(TAG, "=== Playback loop #%lu ===", (unsigned long)loop_count);
+        vTaskDelay(pdMS_TO_TICKS(1000));
         
-        // Start both players simultaneously (players run once, looping handled here)
-        if (video_ready) {
-            esp_err_t ret = mjpeg_player_play(video_data, video_size);
-            if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to start video: %s", esp_err_to_name(ret));
-            }
+        // Optional: Show status periodically
+        static uint32_t idle_count = 0;
+        idle_count++;
+        if (idle_count % 60 == 0) {  // Every 60 seconds
+            ESP_LOGI(TAG, "System idle. Zigbee %s. Switch %s. Video %s. Audio %s.",
+                     zigbee_is_connected() ? "connected" : "not connected",
+                     zigbee_light_get_state() ? "ON" : "OFF",
+                     mjpeg_player_is_playing() ? "playing" : "stopped",
+                     audio_player_is_playing() ? "playing" : "stopped");
         }
-        
-        if (audio_ready) {
-            esp_err_t ret = audio_player_play(audio_data, audio_size);
-            if (ret != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to start audio: %s", esp_err_to_name(ret));
-            }
-        }
-        
-        // Wait for both players to finish
-        ESP_LOGI(TAG, "Waiting for playback to complete...");
-        while (mjpeg_player_is_playing() || audio_player_is_playing()) {
-            vTaskDelay(pdMS_TO_TICKS(100));  // Check every 100ms
-        }
-        ESP_LOGI(TAG, "Playback complete");
-        
-        // Random wait before next loop (5-15 seconds) with pulsating RGB
-        uint32_t wait_sec = LOOP_WAIT_MIN_SEC + (esp_random() % (LOOP_WAIT_MAX_SEC - LOOP_WAIT_MIN_SEC + 1));
-        uint32_t wait_ms = wait_sec * 1000;
-        ESP_LOGI(TAG, "Waiting %lu seconds with RGB color cycle...", (unsigned long)wait_sec);
-        
-        // Cycle through RGB_Data colors during wait
-        uint32_t elapsed_ms = 0;
-        uint8_t color_index = 0;
-        while (elapsed_ms < wait_ms) {
-            // Use RGB_Data colors with full brightness (3x multiplier like RGB_Example)
-            Set_RGB_From_Data(color_index, 192);  // brightness = 192 (3x the base 64)
-            
-            color_index++;
-            if (color_index >= RGB_DATA_SIZE) {
-                color_index = 0;
-            }
-            
-            vTaskDelay(pdMS_TO_TICKS(RGB_COLOR_STEP_MS));
-            elapsed_ms += RGB_COLOR_STEP_MS;
-        }
-        
-        // Turn off RGB before next playback
-        RGB_Off();
-        ESP_LOGI(TAG, "Starting next loop...");
     }
 }

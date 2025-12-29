@@ -1,28 +1,26 @@
-# ESP32-C6 MJPEG Video Player with Audio
+# ESP32-C6 MJPEG Video Player with Audio and Zigbee Control
 
-Plays synced MJPEG video and WAV audio from flash on an ST7789T LCD with MAX98357A I2S amp.
+Plays synced MJPEG video and WAV audio from flash on an ST7789T LCD with MAX98357A I2S amp, triggered via Zigbee.
 
 ## Features
 
 - **Synced A/V Playback**: Video and audio play together
+- **Zigbee Control**: Trigger playback remotely via Zigbee On/Off commands
+- **RGB LED Effects**: Pulsating WS2812 LED during playback
 - **Media Cache**: Load media from SD card to flash at runtime (avoids SPI bus conflicts)
 - **ST7789T LCD**: 172x320 pixel display with backlight control
 - **MAX98357A Audio**: I2S audio output
 - **SD Card Support**: SPI-mode SD card for media storage
-- **RGB LED Effects**: Pulsating WS2812 LED between playback loops
 - **Hardware JPEG Decoding**: Uses ESP_NEW_JPEG
-- **Auto Looping**: Random 5-15 second delays between loops
-- **Power-Aware**: Screen turns off between loops
+- **Auto-Off**: Switch turns OFF when playback completes
 
 ## How It Works
 
 1. **Startup**: Media files load from SD card to flash cache (if not already cached)
-2. **Playback**: Video and audio play from flash
-3. **Loop Complete**: Screen clears to black, backlight turns off
-4. **Wait Period**: RGB LED pulsates for 5-15 seconds (random)
-5. **Next Loop**: Backlight turns on, playback restarts
-
-This solves the SPI bus conflict between SD card and LCD.
+2. **Zigbee**: Device joins Zigbee network and waits for commands
+3. **ON Command**: Video and audio play with RGB LED cycling
+4. **Playback Complete**: Switch auto-turns OFF, LED turns off
+5. **Ready**: Device waits for next ON command
 
 ## Hardware
 
@@ -62,7 +60,7 @@ LCD and SD card share SPI2 bus (MOSI, SCLK). The Media Cache loads files to flas
 ```
 .
 ├── main/
-│   ├── main.c                 # Main app - coordinates playback loops
+│   ├── main.c                 # Main app - Zigbee-triggered playback
 │   ├── CMakeLists.txt         # Build config
 │   ├── idf_component.yml      # Component deps
 │   ├── LCD_Driver/            # ST7789T LCD driver
@@ -79,8 +77,11 @@ LCD and SD card share SPI2 bus (MOSI, SCLK). The Media Cache loads files to flas
 │   │   └── README.md          # Docs
 │   ├── SD_Card/               # SD card module
 │   │   └── SD_SPI.c/h         # SPI SD card driver
-│   └── RGB/                   # RGB LED module
-│       └── RGB.c/h            # WS2812 control
+│   ├── RGB/                   # RGB LED module
+│   │   └── RGB.c/h            # WS2812 control
+│   └── Zigbee/                # Zigbee HA On/Off Light
+│       ├── Zigbee.c/h         # Zigbee stack integration
+│       └── README.md          # Docs
 ├── partitions.csv             # Custom partition table with media partition
 ├── CMakeLists.txt             # Project build config
 ├── sdkconfig.defaults         # Default ESP-IDF config
@@ -132,9 +133,23 @@ idf.py -p /dev/ttyUSB0 monitor
 On first boot:
 1. SD card initializes
 2. Media files load from SD to flash cache
-3. Playback loop starts
+3. Zigbee starts and searches for a network
+4. Device waits for Zigbee commands
 
 On later boots, cached media is used (faster startup).
+
+### 5. Zigbee Pairing
+
+To control playback via Zigbee:
+
+1. Put your Zigbee coordinator in pairing mode (e.g., Home Assistant → Zigbee → Add Device)
+2. The ESP32-C6 will automatically join the network
+3. LED blinks 3 times (green) when successfully joined
+4. The device appears as "Ode to Bruce" (manufacturer: mWerks)
+5. Send **ON** command to play video+audio with RGB cycling
+6. When playback completes, the switch auto-turns **OFF**
+
+> **Note**: Zigbee and Bluetooth cannot run simultaneously on ESP32-C6 (shared radio). Bluetooth is disabled when Zigbee is enabled.
 
 ## Config
 
@@ -144,10 +159,6 @@ Key settings in `main/main.c`:
 // Media file paths on SD card
 #define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
 #define SD_AUDIO_PATH "/sdcard/bruce.wav"
-
-// Random wait between playback loops (seconds)
-#define LOOP_WAIT_MIN_SEC  5
-#define LOOP_WAIT_MAX_SEC  15
 
 // Use flash cache (1) or embedded media (0)
 #define USE_FLASH_CACHE 1
@@ -160,12 +171,15 @@ Key settings in `main/main.c`:
 | **MJPEG_Player** | Video playback with ESP_NEW_JPEG decoder | [README](main/MJPEG_Player/README.md) |
 | **Audio_Player** | WAV audio via MAX98357A I2S amp | [README](main/Audio_Player/README.md) |
 | **Media_Cache** | Runtime SD→Flash caching | [README](main/Media_Cache/README.md) |
+| **Zigbee** | Zigbee HA On/Off Light for playback control | [README](main/Zigbee/README.md) |
 
 ## Dependencies
 
 ESP-IDF components (auto-downloaded via `idf_component.yml`):
 - `espressif/esp_new_jpeg`: Hardware JPEG decoder
 - `espressif/led_strip`: WS2812 RGB LED driver
+- `espressif/esp-zigbee-lib`: Zigbee stack for ESP32-C6
+- `espressif/esp-zboss-lib`: ZBOSS Zigbee stack
 - `esp_lcd`: LCD panel interface
 - `esp_vfs_fat`: FAT filesystem support
 - `sdmmc_cmd`: SD card commands
@@ -177,6 +191,11 @@ ESP-IDF components (auto-downloaded via `idf_component.yml`):
 - Check SD card is FAT32 with `bruce.mjpeg` and `bruce.wav` in root
 - Check serial output for cache loading errors
 - Run `idf.py fullclean && idf.py build` after partition table changes
+
+### Zigbee Issues
+- Ensure coordinator is in pairing mode
+- Try `idf.py erase-flash` to reset Zigbee settings
+- Check that LED blinks 3x green when joined
 
 ### No Audio
 - Verify MAX98357A wiring (BCLK=GPIO19, DIN=GPIO20, LRC=GPIO18)
@@ -195,8 +214,8 @@ ESP-IDF components (auto-downloaded via `idf_component.yml`):
 
 ## Performance
 
-- **Video FPS**: ~13-14 FPS (ESP32-C6 hardware limit)
-- **Audio**: 44.1kHz mono (configurable via WAV file)
+- **Video FPS**: ~25 FPS (ESP32-C6 with hardware JPEG decoder)
+- **Audio**: 16kHz/44.1kHz mono (configurable via WAV file)
 - **Cache Load Time**: ~10-20 seconds for typical media
 - **Flash Wear**: Minimal (only writes when content changes)
 
@@ -208,4 +227,5 @@ Provided as-is for educational and development purposes.
 
 - ESP-IDF framework by Espressif
 - ESP_NEW_JPEG component
+- ESP-Zigbee-SDK
 - MAX98357A I2S amplifier support
