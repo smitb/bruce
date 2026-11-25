@@ -6,7 +6,7 @@ idf_component_register(
                               "RGB/RGB.c"
                               "MJPEG_Player/MJPEG_Player.c"
                               "Audio_Player/Audio_Player.c"
-                              "Media_Cache/Media_Cache.c"
+                              "Media_Store/Media_Store.c"
                               "Zigbee/Zigbee.c"
 
                          INCLUDE_DIRS
@@ -16,7 +16,7 @@ idf_component_register(
                               "./RGB"
                               "./MJPEG_Player"
                               "./Audio_Player"
-                              "./Media_Cache"
+                              "./Media_Store"
                               "./Zigbee"
                               "."
                        )
