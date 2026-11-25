@@ -1,6 +1,7 @@
 # ESP-IDF Partition Table for ESP32-C6 Video Player with Zigbee Support
 # Name,   Type, SubType, Offset,  Size, Flags
-# Notes: 4MB flash = 0x400000 bytes total
+# Notes: 8MB flash = 0x800000 bytes total. Keep the factory and Zigbee
+# partitions at these offsets: moving zb_storage loses the Zigbee pairing.
 # Media partition must be 64KB aligned for memory mapping
 nvs,      data, nvs,     0x9000,  0x6000,
 phy_init, data, phy,     0xf000,  0x1000,
@@ -9,7 +10,7 @@ factory,  app,  factory, 0x10000, 0x190000,
 zb_storage, data, fat,   0x1A0000, 0x10000,
 # Zigbee factory configuration (required by Zigbee stack)
 zb_fct,   data, fat,     0x1B0000, 0x1000,
-# Media partition for video+audio (64KB aligned at 0x1C0000)
-# Size: ~2.25MB for video+audio files
-media,    data, 0x40,    0x1C0000, 0x240000,
+# Media partition: the active clips (see tools/clipfmt.py). 64KB aligned for
+# memory mapping; runs to the end of flash (6.25MB).
+media,    data, 0x40,    0x1C0000, 0x640000,
 
