@@ -41,6 +41,6 @@ Key design constraints that span modules:
 - **Radio**: Bluetooth is disabled (`CONFIG_BT_ENABLED=n`) because Zigbee uses the shared 802.15.4/BLE radio.
 - Zigbee-stack calls from other tasks go through `zigbee_set_on_off`, which schedules the change on the Zigbee task rather than touching the stack directly.
 
-v2 work is planned in phases (Docker toolchain → A/V quality → multi-scene + Wi-Fi upload mode replacing the SD card → Zigbee2MQTT controls/metrics → enclosure); see git history on the `v2` branch for progress.
+v2 work is planned in phases (Docker toolchain → A/V quality → multi-scene: clips uploaded over Wi-Fi to an SD-card library, active set copied to flash → Zigbee2MQTT controls/metrics → enclosure); see git history on the `v2` branch for progress.
 
 Per-module READMEs: `main/{MJPEG_Player,Audio_Player,Media_Cache,Zigbee}/README.md`. Pinout table is in the top-level README.md.
