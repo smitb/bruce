@@ -3,6 +3,7 @@
 static const char *TAG_LCD = "WS_LCD";
 
 esp_lcd_panel_handle_t panel_handle = NULL;
+esp_lcd_panel_io_handle_t lcd_io_handle = NULL;
 
 void LCD_Init(void)
 {
@@ -20,7 +21,6 @@ void LCD_Init(void)
     ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO));
 
     ESP_LOGI(TAG_LCD, "Install panel IO");                                              
-    esp_lcd_panel_io_handle_t io_handle = NULL;                                         
     esp_lcd_panel_io_spi_config_t io_config = {                                             
         .dc_gpio_num = EXAMPLE_PIN_NUM_LCD_DC,
         .cs_gpio_num = EXAMPLE_PIN_NUM_LCD_CS,
@@ -33,7 +33,7 @@ void LCD_Init(void)
         .user_ctx = NULL,  // No user context needed without LVGL
     };
     // Attach the LCD to the SPI bus
-    ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config, &io_handle));
+    ESP_ERROR_CHECK(esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)LCD_HOST, &io_config, &lcd_io_handle));
 
     esp_lcd_panel_dev_st7789t_config_t panel_config = {
         .reset_gpio_num = EXAMPLE_PIN_NUM_LCD_RST,
@@ -41,7 +41,7 @@ void LCD_Init(void)
         .bits_per_pixel = 16,
     };
     ESP_LOGI(TAG_LCD, "Install ST7789T panel driver");
-    ESP_ERROR_CHECK(esp_lcd_new_panel_st7789t(io_handle, &panel_config, &panel_handle));
+    ESP_ERROR_CHECK(esp_lcd_new_panel_st7789t(lcd_io_handle, &panel_config, &panel_handle));
 
 
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_handle));

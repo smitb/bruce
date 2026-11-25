@@ -17,6 +17,9 @@ static const char *TAG = "MAIN";
 #define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
 #define SD_AUDIO_PATH "/sdcard/bruce.wav"
 
+// Frame rate the cached clip was encoded at (moves into the media header in v2 phase 2)
+#define CLIP_FPS 12
+
 // Global media pointers for Zigbee-triggered playback
 static const uint8_t *g_video_data = NULL;
 static size_t g_video_size = 0;
@@ -57,7 +60,7 @@ static void playback_task(void *arg)
         bool audio_started = false;
         
         if (g_video_ready) {
-            esp_err_t ret = mjpeg_player_play(g_video_data, g_video_size);
+            esp_err_t ret = mjpeg_player_play(g_video_data, g_video_size, CLIP_FPS, 0);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to start video: %s", esp_err_to_name(ret));
             } else {

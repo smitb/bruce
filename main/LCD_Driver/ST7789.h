@@ -51,6 +51,7 @@
 
 
 extern esp_lcd_panel_handle_t panel_handle;
+extern esp_lcd_panel_io_handle_t lcd_io_handle;  // for on_color_trans_done callbacks
 
 void BK_Init(void);                             // Initialize the LCD backlight, which has been called in the LCD_Init function, ignore it                                                         
 void BK_Light(uint8_t Light);                   // Call this function to adjust the brightness of the backlight. The value of the parameter Light ranges from 0 to 100
