@@ -20,6 +20,7 @@ args=(
     # Writable HOME for the component manager cache and ccache, kept between runs.
     -v "$CACHE_DIR":/home/idf -e HOME=/home/idf
     -e IDF_CCACHE_ENABLE=1 -e CCACHE_DIR=/home/idf/ccache
+    -e IDF_EXPORT_QUIET=1
 )
 [ -t 0 ] && [ -t 1 ] && args+=(-it)
 

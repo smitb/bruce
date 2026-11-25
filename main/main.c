@@ -9,6 +9,7 @@
 #include "Media_Cache.h"
 #include "Zigbee.h"
 #include "esp_log.h"
+#include "driver/usb_serial_jtag.h"
 
 static const char *TAG = "MAIN";
 
@@ -118,6 +119,43 @@ static void zigbee_playback_callback(bool on)
         g_playback_requested = true;
     } else {
         ESP_LOGI(TAG, "Zigbee OFF received");
+    }
+}
+
+/**
+ * @brief Debug console on the USB-Serial-JTAG port (the board's USB-C).
+ *
+ * Single-character commands, so playback can be tested from a laptop
+ * without a Zigbee coordinator (see tools/devlog.py):
+ *   p = play (same as Zigbee ON), s = stop
+ */
+static void console_task(void *arg)
+{
+    usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) {
+        ESP_LOGW(TAG, "Debug console unavailable");
+        vTaskDelete(NULL);
+        return;
+    }
+    ESP_LOGI(TAG, "Debug console ready: 'p' = play, 's' = stop");
+    uint8_t c;
+    while (1) {
+        if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) {
+            continue;
+        }
+        switch (c) {
+        case 'p':
+            ESP_LOGI(TAG, "Console: play");
+            g_playback_requested = true;
+            break;
+        case 's':
+            ESP_LOGI(TAG, "Console: stop");
+            mjpeg_player_stop();
+            audio_player_stop();
+            break;
+        default:
+            break;
+        }
     }
 }
 
@@ -248,6 +286,7 @@ void app_main(void)
     
     // Create playback task (handles video/audio with RGB cycling)
     xTaskCreate(playback_task, "playback", 4096, NULL, 5, NULL);
+    xTaskCreate(console_task, "console", 3072, NULL, 2, NULL);
     
     printf("\n=== System Ready ===\n");
     printf("Video: %s (%zu bytes)\n", g_video_ready ? "ready" : "not available", g_video_size);
