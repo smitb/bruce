@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Talk to the ornament in upload mode (the same API as its web page).
+
+    tools/ornament info                      # Wi-Fi, flash and SD status
+    tools/ornament list                      # clips in the SD library
+    tools/ornament upload clips/*.clip       # add to the library
+    tools/ornament delete "smpte bars"
+    tools/ornament activate bruce yippee     # write this set to flash (in this order)
+    tools/ornament done                      # leave upload mode
+
+Host: --host or $ORNAMENT_HOST, default bruce.local.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument("--host", default=os.environ.get("ORNAMENT_HOST", "bruce.local"))
+ap.add_argument("command", choices=["info", "list", "upload", "delete", "activate", "done"])
+ap.add_argument("args", nargs="*")
+args = ap.parse_args()
+base = f"http://{args.host}/api"
+
+
+def call(method, path, data=None, timeout=30):
+    req = urllib.request.Request(base + path, data=data, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            body = r.read().decode()
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{method} {path}: {e.code} {e.read().decode()}")
+    except urllib.error.URLError as e:
+        sys.exit(f"cannot reach {args.host} ({e.reason}); is the ornament in upload mode?")
+
+
+def clip_url(name):
+    return "/library/" + urllib.parse.quote(name)
+
+
+if args.command == "info":
+    print(json.dumps(call("GET", "/info"), indent=2))
+elif args.command == "list":
+    active = {c["name"] for c in call("GET", "/info")["flash"]["clips"]}
+    for c in call("GET", "/library")["clips"]:
+        flag = "*" if c["name"] in active else " "
+        print(f"{flag} {c['name']:32s} {c['duration']:6.2f} s  {c['size'] / 1024:7.0f} KB"
+              f"{'' if c['valid'] else '  DAMAGED'}")
+    print("(* = on the ornament)")
+elif args.command == "upload":
+    for path in args.args:
+        name = os.path.splitext(os.path.basename(path))[0]
+        data = open(path, "rb").read()
+        t = time.time()
+        call("PUT", clip_url(name), data, timeout=600)
+        print(f"{name}: {len(data) / 1024:.0f} KB in {time.time() - t:.1f} s")
+elif args.command == "delete":
+    for name in args.args:
+        call("DELETE", clip_url(name))
+        print(f"deleted {name}")
+elif args.command == "activate":
+    call("POST", "/activate", json.dumps(args.args).encode())
+    while True:
+        time.sleep(0.5)
+        p = call("GET", "/progress")
+        if p["total"]:
+            print(f"\rwriting {100 * p['done'] // p['total']:3d} %", end="", flush=True)
+        if p["state"] != "activating":
+            print()
+            if p["state"] == "error":
+                sys.exit("failed: " + p["message"])
+            print(p["message"])
+            break
+elif args.command == "done":
+    call("POST", "/done")
+    print("ornament restarting into normal mode")
