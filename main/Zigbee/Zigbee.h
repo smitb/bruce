@@ -30,6 +30,15 @@ extern "C" {
  */
 typedef void (*zigbee_on_off_callback_t)(bool on);
 
+/** Network events for user feedback (e.g. LED blinks). */
+typedef enum {
+    ZIGBEE_STATUS_JOINED,     // joined a network after steering
+    ZIGBEE_STATUS_REJOINED,   // rebooted and resumed an existing network
+    ZIGBEE_STATUS_LEFT,       // left the network
+} zigbee_status_t;
+
+typedef void (*zigbee_status_callback_t)(zigbee_status_t status);
+
 /**
  * @brief Initialize the Zigbee stack
  * 
@@ -85,11 +94,16 @@ void zigbee_factory_reset(void);
 void zigbee_register_on_off_callback(zigbee_on_off_callback_t callback);
 
 /**
- * @brief Set the light state and report to Zigbee coordinator
- * 
- * Use this to turn the switch OFF after video playback completes.
- * Updates both local state and reports to the Zigbee network.
- * 
+ * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
+ */
+void zigbee_register_status_callback(zigbee_status_callback_t callback);
+
+/**
+ * @brief Set the switch state and report it to the coordinator.
+ *
+ * Safe to call from any application task (takes the Zigbee stack lock).
+ * Used to turn the switch OFF when playback ends.
+ *
  * @param on true for ON, false for OFF
  */
 void zigbee_set_on_off(bool on);

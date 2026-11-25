@@ -11,8 +11,8 @@
  */
 
 #include "Zigbee.h"
-#include "RGB.h"
 
+#include <stdatomic.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,12 +24,26 @@
 
 static const char *TAG = "ZIGBEE";
 
-// Light state
-static bool s_light_on = false;
-static bool s_zigbee_connected = false;
+// Light state (read from other tasks)
+static atomic_bool s_light_on;
+static atomic_bool s_zigbee_connected;
 
-// Callback for on/off state changes (e.g., to trigger video playback)
+// Application callbacks; both run in the Zigbee task and must return quickly.
 static zigbee_on_off_callback_t s_on_off_callback = NULL;
+static zigbee_status_callback_t s_status_callback = NULL;
+
+static void notify_status(zigbee_status_t status)
+{
+    if (s_status_callback != NULL) {
+        s_status_callback(status);
+    }
+}
+
+/** esp_zb_scheduler_alarm() wrapper with the callback signature it expects. */
+static void start_commissioning(uint8_t mode)
+{
+    esp_zb_bdb_start_top_level_commissioning(mode);
+}
 
 /**
  * @brief Handle on/off state change
@@ -39,25 +53,12 @@ static zigbee_on_off_callback_t s_on_off_callback = NULL;
  */
 static void light_driver_set_power(bool on)
 {
-    s_light_on = on;
+    atomic_store(&s_light_on, on);
     ESP_LOGI(TAG, "Switch state: %s", on ? "ON" : "OFF");
     
     // Invoke the registered callback (e.g., for video playback)
     if (s_on_off_callback != NULL) {
         s_on_off_callback(on);
-    }
-}
-
-/**
- * @brief Blink the LED to indicate an event (e.g., network joined)
- */
-static void light_driver_blink(int times, int delay_ms)
-{
-    for (int i = 0; i < times; i++) {
-        Set_RGB(0, 255, 0);  // Green blink
-        vTaskDelay(pdMS_TO_TICKS(delay_ms));
-        RGB_Off();
-        vTaskDelay(pdMS_TO_TICKS(delay_ms));
     }
 }
 
@@ -137,14 +138,13 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                     esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_NETWORK_STEERING);
                 } else {
                     ESP_LOGI(TAG, "Device rebooted, already joined network");
-                    s_zigbee_connected = true;
-                    light_driver_blink(2, 100);  // Quick double blink to show reconnected
+                    atomic_store(&s_zigbee_connected, true);
+                    notify_status(ZIGBEE_STATUS_REJOINED);
                 }
             } else {
                 ESP_LOGW(TAG, "Failed to initialize Zigbee stack (status: %s)", esp_err_to_name(err_status));
-                // Retry after a delay
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                esp_zb_bdb_start_top_level_commissioning(ESP_ZB_BDB_MODE_INITIALIZATION);
+                // Retry later without blocking the Zigbee task
+                esp_zb_scheduler_alarm(start_commissioning, ESP_ZB_BDB_MODE_INITIALIZATION, 1000);
             }
             break;
 
@@ -156,19 +156,19 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                          extended_pan_id[7], extended_pan_id[6], extended_pan_id[5], extended_pan_id[4],
                          extended_pan_id[3], extended_pan_id[2], extended_pan_id[1], extended_pan_id[0],
                          esp_zb_get_pan_id(), esp_zb_get_current_channel(), esp_zb_get_short_address());
-                s_zigbee_connected = true;
-                light_driver_blink(3, 200);  // Triple blink to show successfully joined
+                atomic_store(&s_zigbee_connected, true);
+                notify_status(ZIGBEE_STATUS_JOINED);
             } else {
                 ESP_LOGI(TAG, "Network steering was not successful (status: %s)", esp_err_to_name(err_status));
                 // Retry steering
-                esp_zb_scheduler_alarm((esp_zb_callback_t)esp_zb_bdb_start_top_level_commissioning,
-                                       ESP_ZB_BDB_MODE_NETWORK_STEERING, 1000);
+                esp_zb_scheduler_alarm(start_commissioning, ESP_ZB_BDB_MODE_NETWORK_STEERING, 1000);
             }
             break;
 
         case ESP_ZB_ZDO_SIGNAL_LEAVE:
             ESP_LOGI(TAG, "Left network");
-            s_zigbee_connected = false;
+            atomic_store(&s_zigbee_connected, false);
+            notify_status(ZIGBEE_STATUS_LEFT);
             break;
 
         default:
@@ -314,12 +314,12 @@ esp_err_t zigbee_start(void)
 
 bool zigbee_is_connected(void)
 {
-    return s_zigbee_connected;
+    return atomic_load(&s_zigbee_connected);
 }
 
 bool zigbee_light_get_state(void)
 {
-    return s_light_on;
+    return atomic_load(&s_light_on);
 }
 
 void zigbee_factory_reset(void)
@@ -334,51 +334,26 @@ void zigbee_register_on_off_callback(zigbee_on_off_callback_t callback)
     ESP_LOGI(TAG, "On/Off callback %s", callback ? "registered" : "unregistered");
 }
 
-// Pending state change (set from other tasks, processed in Zigbee task)
-static volatile bool s_pending_state_value = false;
-
-/**
- * @brief Callback to update on/off state from Zigbee task context
- * 
- * Called via esp_zb_scheduler_alarm() to ensure Zigbee APIs are called
- * from the correct task context.
- */
-static void zigbee_update_state_callback(uint8_t param)
+void zigbee_register_status_callback(zigbee_status_callback_t callback)
 {
-    bool on = s_pending_state_value;
-    
-    ESP_LOGI(TAG, "Updating switch state to %s (from Zigbee task)", on ? "ON" : "OFF");
-    
-    // Update local state
-    s_light_on = on;
-    
-    // Update the Zigbee attribute - this will trigger automatic reporting
-    // if the coordinator has configured attribute reporting
-    esp_zb_zcl_status_t status = esp_zb_zcl_set_attribute_val(
-        ZIGBEE_HA_LIGHT_ENDPOINT,
-        ESP_ZB_ZCL_CLUSTER_ID_ON_OFF,
-        ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
-        ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID,
-        &on,
-        false  // Don't check access - we're setting it ourselves
-    );
-    
-    if (status != ESP_ZB_ZCL_STATUS_SUCCESS) {
-        ESP_LOGW(TAG, "Failed to update on/off attribute: %d", status);
-    } else {
-        ESP_LOGI(TAG, "Switch state updated to %s", on ? "ON" : "OFF");
-    }
+    s_status_callback = callback;
 }
 
 void zigbee_set_on_off(bool on)
 {
-    ESP_LOGI(TAG, "Scheduling switch state change to %s", on ? "ON" : "OFF");
-    
-    // Store the pending state
-    s_pending_state_value = on;
-    
-    // Schedule the state change to run in Zigbee task context
-    // This avoids FreeRTOS critical section issues
-    esp_zb_scheduler_alarm(zigbee_update_state_callback, 0, 10);  // 10ms delay
+    atomic_store(&s_light_on, on);
+    // Called from application tasks: the stack must be locked for any esp_zb_* call.
+    if (!esp_zb_lock_acquire(pdMS_TO_TICKS(1000))) {
+        ESP_LOGW(TAG, "Zigbee stack busy, on/off attribute not updated");
+        return;
+    }
+    esp_zb_zcl_status_t status = esp_zb_zcl_set_attribute_val(
+        ZIGBEE_HA_LIGHT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+        ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &on, false);
+    esp_zb_lock_release();
+    if (status != ESP_ZB_ZCL_STATUS_SUCCESS) {
+        ESP_LOGW(TAG, "Failed to update on/off attribute: %d", status);
+    } else {
+        ESP_LOGI(TAG, "Switch state set to %s", on ? "ON" : "OFF");
+    }
 }
-

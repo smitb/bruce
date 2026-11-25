@@ -5,6 +5,7 @@ Runs inside the ESP-IDF container (it has pyserial):
 
     tools/idf shell -c "python tools/devlog.py -t 20 p"   # play, log 20 s
     tools/idf shell -c "python tools/devlog.py --reset"   # reboot, log boot
+    tools/idf shell -c "python tools/devlog.py --reset -t 20 p@6 s@8"  # timed commands
 
 Commands (single characters, see console_task in main/main.c):
     p = play, s = stop, 0-9 = volume 0-90 %, f = volume 100 %
@@ -16,7 +17,7 @@ import time
 import serial
 
 ap = argparse.ArgumentParser()
-ap.add_argument("commands", nargs="*", help="console commands to send, e.g. p")
+ap.add_argument("commands", nargs="*", help="console commands to send, e.g. p or p@6 (at 6 s)")
 ap.add_argument("-p", "--port", default="/dev/ttyACM0")
 ap.add_argument("-t", "--time", type=float, default=15, help="seconds to capture")
 ap.add_argument("--reset", action="store_true", help="reset the board first")
@@ -39,10 +40,14 @@ if args.reset:
     s.rts = False
 
 start = time.time()
-pending = list(args.commands)
+pending = []
+for c in args.commands:
+    cmd, _, at = c.partition("@")
+    pending.append((float(at) if at else args.delay, cmd))
+pending.sort(key=lambda x: x[0])
 while time.time() - start < args.time:
-    if pending and time.time() - start >= args.delay:
-        cmd = pending.pop(0)
+    if pending and time.time() - start >= pending[0][0]:
+        cmd = pending.pop(0)[1]
         s.write(cmd.encode())
         print(f"\n>>> sent '{cmd}'", flush=True)
     try:
