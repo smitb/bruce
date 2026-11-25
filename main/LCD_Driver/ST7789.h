@@ -19,7 +19,9 @@
 // Using SPI2 
 #define LCD_HOST  SPI2_HOST
 
-#define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (12 * 1000 * 1000)
+// 40 MHz: one 172x320 RGB565 frame (110 KB) takes ~22 ms instead of ~73 ms at 12 MHz.
+// SCLK/MOSI are routed through the GPIO matrix (not the SPI2 IOMUX pins), so stay at <= 40 MHz.
+#define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (40 * 1000 * 1000)
 #define EXAMPLE_LCD_BK_LIGHT_ON_LEVEL  1
 #define EXAMPLE_LCD_BK_LIGHT_OFF_LEVEL !EXAMPLE_LCD_BK_LIGHT_ON_LEVEL
 #define EXAMPLE_PIN_NUM_SCLK           7
