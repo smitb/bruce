@@ -4,9 +4,6 @@
 #include "RGB.h"
 #include "SD_SPI.h"
 #include "ST7789.h"
-// #include "LVGL_Driver.h"  // LVGL demo disabled
-// #include "LVGL_Example.h"  // LVGL demo disabled
-// #include "lvgl.h"  // LVGL demo disabled
 #include "MJPEG_Player.h"
 #include "Audio_Player.h"
 #include "Media_Cache.h"
@@ -14,10 +11,6 @@
 #include "esp_log.h"
 
 static const char *TAG = "MAIN";
-
-// Set to 1 to use flash cache (load from SD card once, play from flash)
-// Set to 0 to use embedded media (compile-time embedded in flash)
-#define USE_FLASH_CACHE 1
 
 // SD card paths for media files (when using flash cache)
 #define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
@@ -187,13 +180,6 @@ void app_main(void)
         printf("Failed to initialize audio player: %s\n", esp_err_to_name(audio_ret));
     }
     
-    // LVGL demo - DISABLED
-    // printf("Initializing LVGL...\n");
-    // LVGL_Init();
-    // printf("Starting LVGL example...\n");
-    // Lvgl_Example1();
-    
-#if USE_FLASH_CACHE
     // === Flash Cache Mode ===
     // Load media from SD card to flash (if not already cached), then play from flash
     // This avoids SD card conflicts during screen writes
@@ -252,29 +238,6 @@ void app_main(void)
         printf("Make sure the partition table includes a 'media' partition!\n");
     }
     
-#else
-    // === Embedded Mode ===
-    // Use compile-time embedded media (original behavior)
-    
-    printf("\n=== Embedded Mode ===\n");
-    printf("Using compile-time embedded media from flash.\n\n");
-    
-    // Embedded video symbols (from CMakeLists.txt target_add_binary_data)
-    extern const char bruce_mjpeg_start[] asm("_binary_bruce_mjpeg_start");
-    extern const char bruce_mjpeg_end[] asm("_binary_bruce_mjpeg_end");
-    
-    // Embedded audio symbols (from CMakeLists.txt target_add_binary_data)
-    extern const char bruce_wav_start[] asm("_binary_bruce_wav_start");
-    extern const char bruce_wav_end[] asm("_binary_bruce_wav_end");
-    
-    g_video_data = (const uint8_t *)bruce_mjpeg_start;
-    g_video_size = bruce_mjpeg_end - bruce_mjpeg_start;
-    g_audio_data = (const uint8_t *)bruce_wav_start;
-    g_audio_size = bruce_wav_end - bruce_wav_start;
-    
-    printf("Embedded video: %zu bytes\n", g_video_size);
-    printf("Embedded audio: %zu bytes\n", g_audio_size);
-#endif
     
     // Check media status
     g_video_ready = (g_video_data != NULL && g_video_size > 0);

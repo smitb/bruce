@@ -7,6 +7,5 @@ dependencies:
   espressif/esp-zboss-lib: "~1.6.0"
   espressif/esp-zigbee-lib: "~1.6.0"
   ## Other components
-  lvgl/lvgl: "~8.3.0"
   espressif/led_strip: "~2.0.0"
   espressif/esp_new_jpeg: "^1.0.0"

@@ -85,7 +85,6 @@ LCD and SD card share SPI2 bus (MOSI, SCLK). The Media Cache loads files to flas
 ├── partitions.csv             # Custom partition table with media partition
 ├── CMakeLists.txt             # Project build config
 ├── sdkconfig.defaults         # Default ESP-IDF config
-├── EMBED_VIDEO_GUIDE.md       # Alternative: compile-time embedding guide
 └── README.md                  # This file
 ```
 
@@ -113,20 +112,21 @@ ffmpeg -i input.mp3 -ac 1 bruce.wav
 
 ### 3. Build and Flash
 
+The build runs in Espressif's Docker image, so the only host requirement is Docker. `tools/idf` wraps `idf.py`:
+
 ```bash
-# Set up ESP-IDF environment
-. /opt/esp/idf/export.sh
+# One-time (Linux): serial port access for your user, and keep ModemManager off the port
+sudo cp tools/udev/99-esp32.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
 
-# Set target and build
-idf.py set-target esp32c6
-idf.py build
+# Build
+tools/idf build
 
-# Flash to device
-idf.py -p /dev/ttyUSB0 flash
-
-# Monitor output
-idf.py -p /dev/ttyUSB0 monitor
+# Flash and watch the log (Ctrl+] to exit the monitor)
+tools/idf -p /dev/ttyACM0 flash monitor
 ```
+
+The ESP32-C6's USB-C port is its native USB-Serial-JTAG and appears as `/dev/ttyACM0`. If flashing can't connect, hold BOOT, tap RESET, release BOOT, and retry.
 
 ### 4. First Boot
 
@@ -159,9 +159,6 @@ Key settings in `main/main.c`:
 // Media file paths on SD card
 #define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
 #define SD_AUDIO_PATH "/sdcard/bruce.wav"
-
-// Use flash cache (1) or embedded media (0)
-#define USE_FLASH_CACHE 1
 ```
 
 ## Module Docs
@@ -190,11 +187,11 @@ ESP-IDF components (auto-downloaded via `idf_component.yml`):
 ### Media Not Playing
 - Check SD card is FAT32 with `bruce.mjpeg` and `bruce.wav` in root
 - Check serial output for cache loading errors
-- Run `idf.py fullclean && idf.py build` after partition table changes
+- Run `tools/idf fullclean && tools/idf build` after partition table changes
 
 ### Zigbee Issues
 - Ensure coordinator is in pairing mode
-- Try `idf.py erase-flash` to reset Zigbee settings
+- Try `tools/idf -p /dev/ttyACM0 erase-flash` to reset Zigbee settings
 - Check that LED blinks 3x green when joined
 
 ### No Audio
