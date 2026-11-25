@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-ESP-IDF firmware (C, target **ESP32-C6**, 4MB flash) that plays a synced MJPEG video + WAV audio clip on a 172x320 ST7789T LCD and MAX98357A I2S amp when a Zigbee **ON** command arrives. The device is a Zigbee End Device exposing an HA On/Off Light ("Ode to Bruce", manufacturer mWerks); it switches itself back OFF when playback finishes.
+ESP-IDF firmware (C, target **ESP32-C6**) that plays a synced MJPEG video + WAV audio clip on a 172x320 ST7789T LCD and MAX98357A I2S amp when a Zigbee **ON** command arrives. The device is a Zigbee End Device exposing an HA On/Off Light ("Ode to Bruce", manufacturer mWerks); it switches itself back OFF when playback finishes.
 
 ## Build / flash
 
@@ -33,6 +33,7 @@ Key design constraints that span modules:
 - **LCD and SD share SPI2** (MOSI/SCLK). LCD must init first (`ST7789.c` calls `spi_bus_initialize`; `SD_SPI.c` handles the bus already existing). Reading the SD card while drawing frames caused conflicts — that's the reason Media Cache exists. Don't reintroduce SD reads during playback.
 - **A/V sync is implicit**: both players start together and run at their natural rates (the old `Sync/AV_Sync.c` is gone and commented out in CMake). `MJPEG_Player.c` has a note that a pre-decode sync wait caused infinite loops.
 - **Media Cache format** (`Media_Cache.c`): a header (magic `"MEDI"`, `CACHE_VERSION`) in the first 4KB sector, video and audio each 4KB-aligned after it. CRCs are stored but never verified, and the cache is only reloaded when the header is invalid or a size is 0 — a changed SD file is not picked up without `erase-flash`. Bump `CACHE_VERSION` if the header layout changes.
+- **Flash size**: the board's chip is **8 MB** (esptool `flash_id`: 0x4017), but `sdkconfig.defaults` and `partitions.csv` still describe 4 MB (boot log warns "Detected size(8192k) larger than ..."). Everything above 0x400000 is unused until the partition table is grown.
 - **Partitions** (`partitions.csv`): `factory` app 0x190000, `zb_storage` + `zb_fct` (required by the Zigbee stack), `media` (custom subtype 0x40, 64KB-aligned for mmap, ~2.25MB). Video+audio must fit in `media`.
 - **Display**: panel is 240 wide with 172 visible, so drawing uses a 34px X offset; panel is mirrored in `LCD_Init`.
 - **Radio**: Bluetooth is disabled (`CONFIG_BT_ENABLED=n`) because Zigbee uses the shared 802.15.4/BLE radio.
