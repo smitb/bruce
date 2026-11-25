@@ -1,448 +1,284 @@
 #include "Audio_Player.h"
+#include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "esp_log.h"
 #include "driver/i2s_std.h"
-#include "driver/gpio.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_timer.h"
 
 static const char *TAG = "AUDIO_PLAYER";
 
-// I2S configuration
-static i2s_chan_handle_t tx_handle = NULL;
-static bool i2s_initialized = false;
-static bool is_playing = false;
-static TaskHandle_t player_task_handle = NULL;
+// DMA: 4 x 1000 frames of 16-bit mono = 250 ms at 16 kHz (each descriptor
+// 2000 bytes, under the 4092-byte limit).
+#define DMA_DESC_NUM      4
+#define DMA_FRAME_NUM     1000
+#define CHUNK_SAMPLES     DMA_FRAME_NUM
 
-// Current audio configuration (from WAV file)
-static uint32_t current_sample_rate = I2S_SAMPLE_RATE;
-static i2s_data_bit_width_t current_bits_per_sample = I2S_DATA_BIT_WIDTH_8BIT;
-
-// Playback context
 typedef struct {
-    const uint8_t *memory_data; // Pointer to WAV data in flash
-    size_t memory_size;         // Size of memory data
-    wav_header_t wav_header;
-    const uint8_t *audio_buffer;  // Pointer to audio data in flash (points to memory_data + offset)
-    size_t audio_buffer_size;
-} playback_context_t;
+    const int16_t *samples;   // PCM data in flash
+    size_t num_samples;
+    uint32_t sample_rate;
+    int64_t start_us;
+} play_args_t;
 
-/**
- * @brief Parse WAV header from memory buffer (flash)
- */
-static esp_err_t parse_wav_header(const uint8_t *data, size_t size, wav_header_t *header) {
-    if (size < 44) {  // Minimum WAV header size
-        ESP_LOGE(TAG, "WAV data too small");
-        return ESP_ERR_INVALID_SIZE;
-    }
-    
-    // Check RIFF header
-    if (memcmp(data, "RIFF", 4) != 0) {
-        ESP_LOGE(TAG, "Not a valid WAV file (missing RIFF header)");
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    
-    if (memcmp(data + 8, "WAVE", 4) != 0) {
-        ESP_LOGE(TAG, "Not a valid WAV file (missing WAVE header)");
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    
-    // Find fmt chunk
-    size_t pos = 12;
-    bool fmt_found = false;
-    while (pos < size - 8) {
-        if (memcmp(data + pos, "fmt ", 4) == 0) {
-            fmt_found = true;
-            break;
-        }
-        // Use memcpy to safely read from flash memory
-        uint32_t chunk_size;
-        memcpy(&chunk_size, data + pos + 4, 4);
-        pos += 8 + chunk_size;
-    }
-    
-    if (!fmt_found || pos + 16 > size) {
-        ESP_LOGE(TAG, "WAV file missing fmt chunk");
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    
-    // Read fmt chunk using memcpy to safely access flash memory
-    uint16_t audio_format;
-    memcpy(&audio_format, data + pos + 8, 2);
-    memcpy(&header->num_channels, data + pos + 10, 2);
-    memcpy(&header->sample_rate, data + pos + 12, 4);
-    memcpy(&header->bits_per_sample, data + pos + 22, 2);
-    
-    ESP_LOGI(TAG, "WAV Format: %s, Channels: %d, Sample Rate: %lu Hz, Bits: %d",
-             audio_format == 1 ? "PCM" : "Compressed",
-             header->num_channels, header->sample_rate, header->bits_per_sample);
-    
-    if (audio_format != 1) {
-        ESP_LOGE(TAG, "Unsupported audio format (only PCM supported)");
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    
-    // Validate mono only
-    if (header->num_channels != 1) {
-        ESP_LOGE(TAG, "Unsupported channel count: %d (only mono/1 channel supported)", header->num_channels);
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    
-    if (header->bits_per_sample != 8 && header->bits_per_sample != 16) {
-        ESP_LOGW(TAG, "WAV file has %d bits per sample (8 or 16 recommended)", header->bits_per_sample);
-    }
-    
-    // Find data chunk
-    pos = 12;
-    bool data_found = false;
-    while (pos < size - 8) {
-        if (memcmp(data + pos, "data", 4) == 0) {
-            // Use memcpy to safely read from flash memory
-            memcpy(&header->data_size, data + pos + 4, 4);
-            header->data_offset = pos + 8;
-            data_found = true;
-            break;
-        }
-        // Use memcpy to safely read from flash memory
-        uint32_t chunk_size;
-        memcpy(&chunk_size, data + pos + 4, 4);
-        pos += 8 + chunk_size;
-    }
-    
-    if (!data_found) {
-        ESP_LOGE(TAG, "WAV file missing data chunk");
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    
-    ESP_LOGI(TAG, "WAV data chunk: offset=%lu, size=%lu bytes", header->data_offset, header->data_size);
-    
-    return ESP_OK;
+static atomic_bool s_playing;
+static atomic_bool s_stop;
+static atomic_uint s_volume = 100;
+
+static uint32_t rd_le32(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint16_t rd_le16(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8);
 }
 
 /**
- * @brief Reconfigure I2S for new sample rate and bit depth
+ * Validate a RIFF/WAVE file and locate its PCM data. Only 16-bit mono PCM is
+ * accepted: 8-bit WAV is unsigned and would need a BCLK the MAX98357A can't use.
  */
-static esp_err_t reconfigure_i2s(uint32_t sample_rate, uint16_t bits_per_sample) {
-    // Check if already configured correctly
-    bool rate_match = (current_sample_rate == sample_rate);
-    i2s_data_bit_width_t target_bits = (bits_per_sample == 16) ? I2S_DATA_BIT_WIDTH_16BIT : I2S_DATA_BIT_WIDTH_8BIT;
-    bool bits_match = (current_bits_per_sample == target_bits);
-    if (rate_match && bits_match) {
-        return ESP_OK;  // Already configured correctly
+static esp_err_t parse_wav(const uint8_t *d, size_t n, play_args_t *out)
+{
+    if (n < 12 || memcmp(d, "RIFF", 4) != 0 || memcmp(d + 8, "WAVE", 4) != 0) {
+        ESP_LOGE(TAG, "Not a WAV file");
+        return ESP_ERR_INVALID_ARG;
     }
-    
-    ESP_LOGI(TAG, "Reconfiguring I2S: sample_rate=%lu, bits=%d", sample_rate, bits_per_sample);
-    
-    // Delete existing channel if it exists
-    if (tx_handle != NULL) {
-        i2s_channel_disable(tx_handle);
-        i2s_del_channel(tx_handle);
-        tx_handle = NULL;
+    bool have_fmt = false;
+    size_t pos = 12;
+    while (pos + 8 <= n) {
+        const uint8_t *id = d + pos;
+        uint32_t len = rd_le32(d + pos + 4);
+        size_t body = pos + 8;
+        if (len > n - body) {
+            len = n - body;   // truncated file: use what is there
+        }
+        if (memcmp(id, "fmt ", 4) == 0) {
+            if (len < 16) {
+                return ESP_ERR_INVALID_SIZE;
+            }
+            uint16_t format = rd_le16(d + body);
+            uint16_t channels = rd_le16(d + body + 2);
+            uint32_t rate = rd_le32(d + body + 4);
+            uint16_t bits = rd_le16(d + body + 14);
+            // 0xFFFE = WAVE_FORMAT_EXTENSIBLE (still plain PCM for our purposes)
+            if ((format != 1 && format != 0xFFFE) || channels != 1 || bits != 16 ||
+                rate < 8000 || rate > 48000) {
+                ESP_LOGE(TAG, "Unsupported WAV: format %u, %u ch, %u bit, %lu Hz "
+                         "(need 16-bit mono PCM, 8-48 kHz)", format, channels, bits, rate);
+                return ESP_ERR_NOT_SUPPORTED;
+            }
+            out->sample_rate = rate;
+            have_fmt = true;
+        } else if (memcmp(id, "data", 4) == 0) {
+            if (!have_fmt) {
+                return ESP_ERR_INVALID_STATE;
+            }
+            if (((uintptr_t)(d + body)) & 1) {
+                return ESP_ERR_INVALID_ARG;   // samples must be 16-bit aligned
+            }
+            out->samples = (const int16_t *)(d + body);
+            out->num_samples = len / 2;
+            return out->num_samples ? ESP_OK : ESP_ERR_INVALID_SIZE;
+        }
+        pos = body + len + (len & 1);   // chunks are padded to even sizes
     }
-    
-    // Create new I2S channel
+    ESP_LOGE(TAG, "WAV has no data chunk");
+    return ESP_ERR_INVALID_SIZE;
+}
+
+/** Copy samples from flash into @p dst, applying the current volume. */
+static void scale_chunk(int16_t *dst, const int16_t *src, size_t count)
+{
+    uint32_t vol = atomic_load(&s_volume);
+    if (vol >= 100) {
+        memcpy(dst, src, count * sizeof(int16_t));
+        return;
+    }
+    // Squared curve so the 0-100 range sounds roughly linear to the ear.
+    int32_t gain = (int32_t)(vol * vol * 65536 / 10000);
+    for (size_t i = 0; i < count; i++) {
+        dst[i] = (int16_t)((src[i] * gain) >> 16);
+    }
+}
+
+static esp_err_t open_channel(uint32_t sample_rate, i2s_chan_handle_t *tx)
+{
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
-    chan_cfg.dma_desc_num = I2S_DMA_BUF_COUNT;
-    chan_cfg.dma_frame_num = I2S_DMA_BUF_LEN;
-    chan_cfg.auto_clear = true;
-    
-    esp_err_t ret = i2s_new_channel(&chan_cfg, &tx_handle, NULL);
+    chan_cfg.dma_desc_num = DMA_DESC_NUM;
+    chan_cfg.dma_frame_num = DMA_FRAME_NUM;
+    chan_cfg.auto_clear = true;   // send silence when we run out of data
+    esp_err_t ret = i2s_new_channel(&chan_cfg, tx, NULL);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to create I2S channel: %s", esp_err_to_name(ret));
         return ret;
     }
-    
-    // Configure standard mode
     i2s_std_config_t std_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sample_rate),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(target_bits, I2S_SLOT_MODE_MONO),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
         .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED,  // MAX98357A doesn't need MCLK
+            .mclk = I2S_GPIO_UNUSED,   // MAX98357A doesn't need MCLK
             .bclk = I2S_BCLK_PIN,
             .ws = I2S_LRC_PIN,
             .dout = I2S_DIN_PIN,
             .din = I2S_GPIO_UNUSED,
-            .invert_flags = {
-                .mclk_inv = false,
-                .bclk_inv = false,
-                .ws_inv = false,
-            },
         },
     };
-    
-    // Configure for mono output
-    std_cfg.slot_cfg.slot_mode = I2S_SLOT_MODE_MONO;
     std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
-    
-    ret = i2s_channel_init_std_mode(tx_handle, &std_cfg);
+    ret = i2s_channel_init_std_mode(*tx, &std_cfg);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2S standard mode: %s", esp_err_to_name(ret));
-        i2s_del_channel(tx_handle);
-        tx_handle = NULL;
-        return ret;
+        i2s_del_channel(*tx);
+        *tx = NULL;
     }
-    
-    // Enable channel
-    ret = i2s_channel_enable(tx_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to enable I2S channel: %s", esp_err_to_name(ret));
-        i2s_channel_disable(tx_handle);
-        i2s_del_channel(tx_handle);
-        tx_handle = NULL;
-        return ret;
-    }
-    
-    current_sample_rate = sample_rate;
-    current_bits_per_sample = target_bits;
-    
-    return ESP_OK;
+    return ret;
 }
 
-/**
- * @brief Audio playback task
- */
-static void audio_player_task(void *pvParameters) {
-    playback_context_t *ctx = (playback_context_t *)pvParameters;
-    esp_err_t ret;
-
-    ESP_LOGI(TAG, "Starting audio playback from memory (size: %zu bytes)", ctx->memory_size);
-    
-    // Parse WAV header from memory (flash)
-    ret = parse_wav_header(ctx->memory_data, ctx->memory_size, &ctx->wav_header);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to parse WAV header from memory: %s", esp_err_to_name(ret));
-        goto cleanup;
+static void wait_until(int64_t t_us)
+{
+    int64_t wait = t_us - esp_timer_get_time();
+    if (wait > 2000) {
+        vTaskDelay(pdMS_TO_TICKS((wait - 1000) / 1000));
     }
-    
-    ESP_LOGI(TAG, "Playing WAV file from flash memory");
-    ESP_LOGI(TAG, "  Sample rate: %lu Hz", ctx->wav_header.sample_rate);
-    ESP_LOGI(TAG, "  Bits per sample: %d", ctx->wav_header.bits_per_sample);
-    ESP_LOGI(TAG, "  Data size: %lu bytes", ctx->wav_header.data_size);
-    
-    // Point directly to audio data in flash (no copy needed)
-    ctx->audio_buffer = (const uint8_t *)(ctx->memory_data + ctx->wav_header.data_offset);
-    ctx->audio_buffer_size = ctx->wav_header.data_size;
-    ESP_LOGI(TAG, "Using audio data directly from flash memory");
-    
-    // Reconfigure I2S for this WAV file's parameters
-    ret = reconfigure_i2s(ctx->wav_header.sample_rate, ctx->wav_header.bits_per_sample);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to reconfigure I2S");
-        goto cleanup;
+    wait = t_us - esp_timer_get_time();
+    if (wait > 0) {
+        esp_rom_delay_us(wait);
+    }
+}
+
+static void player_task(void *arg)
+{
+    play_args_t a = *(play_args_t *)arg;
+    free(arg);
+
+    i2s_chan_handle_t tx = NULL;
+    int16_t *buf = malloc(CHUNK_SAMPLES * sizeof(int16_t));
+    size_t done = 0;   // samples handed to the driver
+    bool stopped = false;
+
+    if (buf == NULL || open_channel(a.sample_rate, &tx) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set up I2S");
+        goto out;
     }
 
-    // No intermediate buffer needed - write directly from flash to I2S DMA
-    // I2S DMA will handle the transfer efficiently, eliminating memcpy overhead
-    // Single playback - no looping (looping is handled by main.c)
+    // Fill the DMA buffers before enabling, so output starts exactly on time.
+    while (done < a.num_samples) {
+        size_t n = a.num_samples - done;
+        if (n > CHUNK_SAMPLES) {
+            n = CHUNK_SAMPLES;
+        }
+        scale_chunk(buf, a.samples + done, n);
+        size_t loaded = 0;
+        i2s_channel_preload_data(tx, buf, n * sizeof(int16_t), &loaded);
+        done += loaded / sizeof(int16_t);
+        if (loaded < n * sizeof(int16_t)) {
+            break;   // DMA buffers full
+        }
+    }
 
-    size_t total_bytes_written = 0;
-    
-    ESP_LOGI(TAG, "Starting playback...");
-    ESP_LOGI(TAG, "Audio buffer size: %zu bytes", ctx->audio_buffer_size);
-    
-    // Calculate bytes per sample (mono only) - do once
-    uint8_t bytes_per_sample = ctx->wav_header.bits_per_sample / 8;
+    if (a.start_us) {
+        wait_until(a.start_us);
+    }
+    const int64_t t_start = esp_timer_get_time();
+    i2s_channel_enable(tx);
 
-    // Play audio data from memory buffer
-    // I2S hardware handles timing at the configured sample rate (16000 Hz)
-    // No sync needed - audio plays at its natural rate from the I2S clock
-    while (is_playing && total_bytes_written < ctx->audio_buffer_size) {
-        // Calculate how many bytes to read from memory buffer
-        // Convert DMA buffer length (samples) to bytes for our calculation
-        size_t remaining = ctx->audio_buffer_size - total_bytes_written;
-        size_t dma_buf_bytes = I2S_DMA_BUF_LEN * bytes_per_sample;  // Convert samples to bytes
-        size_t bytes_to_read = (dma_buf_bytes < remaining) ? dma_buf_bytes : remaining;
-        
-        // Write directly to I2S from flash buffer - I2S DMA will handle the transfer
-        // This eliminates the memcpy overhead
-        size_t bytes_written_local = 0;
-        esp_err_t write_ret = i2s_channel_write(tx_handle, 
-                                                ctx->audio_buffer + total_bytes_written, 
-                                                bytes_to_read, 
-                                                &bytes_written_local, 
-                                                portMAX_DELAY);
-        if (write_ret != ESP_OK) {
-            ESP_LOGE(TAG, "I2S write failed: %s", esp_err_to_name(write_ret));
+    while (done < a.num_samples) {
+        if (atomic_load(&s_stop)) {
+            stopped = true;
             break;
         }
-        total_bytes_written += bytes_written_local;
-        
-        // No explicit delay needed - i2s_channel_write with portMAX_DELAY blocks
-        // until DMA buffer has space, which naturally paces playback at sample rate
+        size_t n = a.num_samples - done;
+        if (n > CHUNK_SAMPLES) {
+            n = CHUNK_SAMPLES;
+        }
+        scale_chunk(buf, a.samples + done, n);
+        size_t written = 0;
+        if (i2s_channel_write(tx, buf, n * sizeof(int16_t), &written, pdMS_TO_TICKS(1000)) != ESP_OK) {
+            ESP_LOGE(TAG, "I2S write timed out");
+            break;
+        }
+        done += written / sizeof(int16_t);
     }
 
-    ESP_LOGI(TAG, "Playback completed. Total bytes: %zu", total_bytes_written);
-
-cleanup:
-    // audio_buffer points to flash memory (const), so no need to free
-    if (ctx != NULL) {
-        free(ctx);
+    if (!stopped) {
+        // Let the queued DMA buffers play out before cutting the clock.
+        wait_until(t_start + (int64_t)a.num_samples * 1000000 / a.sample_rate + 20000);
     }
-    
-    is_playing = false;
-    player_task_handle = NULL;
-    ESP_LOGI(TAG, "Audio player task ended");
+    ESP_LOGI(TAG, "%s: %zu samples @ %lu Hz (%.2f s), started %+lld us from target",
+             stopped ? "Stopped" : "Done", done, a.sample_rate,
+             (double)a.num_samples / a.sample_rate,
+             a.start_us ? t_start - a.start_us : 0LL);
+
+out:
+    if (tx) {
+        i2s_channel_disable(tx);
+        i2s_del_channel(tx);
+    }
+    free(buf);
+    atomic_store(&s_playing, false);
     vTaskDelete(NULL);
 }
 
-esp_err_t audio_player_init(void) {
-    if (i2s_initialized) {
-        ESP_LOGW(TAG, "Audio player already initialized");
-        return ESP_OK;
-    }
-
-    ESP_LOGI(TAG, "Initializing audio player with MAX98357A");
-
-    // Create I2S channel
-    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
-    chan_cfg.dma_desc_num = I2S_DMA_BUF_COUNT;
-    chan_cfg.dma_frame_num = I2S_DMA_BUF_LEN;
-    chan_cfg.auto_clear = true;  // Auto clear DMA buffer on underflow
-
-    esp_err_t ret = i2s_new_channel(&chan_cfg, &tx_handle, NULL);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to create I2S channel: %s", esp_err_to_name(ret));
-        return ret;
-    }
-
-    // Configure standard mode
-    i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(I2S_SAMPLE_RATE),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_8BIT, I2S_SLOT_MODE_MONO),
-        .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED,  // MAX98357A doesn't need MCLK
-            .bclk = I2S_BCLK_PIN,
-            .ws = I2S_LRC_PIN,
-            .dout = I2S_DIN_PIN,
-            .din = I2S_GPIO_UNUSED,
-            .invert_flags = {
-                .mclk_inv = false,
-                .bclk_inv = false,
-                .ws_inv = false,
-            },
-        },
-    };
-
-    // Configure for mono output
-    std_cfg.slot_cfg.slot_mode = I2S_SLOT_MODE_MONO;
-    std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
-
-    ret = i2s_channel_init_std_mode(tx_handle, &std_cfg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize I2S standard mode: %s", esp_err_to_name(ret));
-        i2s_del_channel(tx_handle);
-        tx_handle = NULL;
-        return ret;
-    }
-
-    // Enable channel
-    ret = i2s_channel_enable(tx_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to enable I2S channel: %s", esp_err_to_name(ret));
-        i2s_channel_disable(tx_handle);
-        i2s_del_channel(tx_handle);
-        tx_handle = NULL;
-        return ret;
-    }
-
-    i2s_initialized = true;
-
-    ESP_LOGI(TAG, "Audio player initialized successfully");
-    ESP_LOGI(TAG, "  Sample rate: %d Hz", I2S_SAMPLE_RATE);
-    ESP_LOGI(TAG, "  Bits per sample: %d", 8);
-    ESP_LOGI(TAG, "  Channels: %d (Mono)", I2S_CHANNELS);
-    ESP_LOGI(TAG, "  BCLK pin: GPIO%d", I2S_BCLK_PIN);
-    ESP_LOGI(TAG, "  DIN pin: GPIO%d", I2S_DIN_PIN);
-    ESP_LOGI(TAG, "  LRC pin: GPIO%d", I2S_LRC_PIN);
-
+esp_err_t audio_player_init(void)
+{
+    ESP_LOGI(TAG, "MAX98357A on BCLK=%d LRC=%d DIN=%d", I2S_BCLK_PIN, I2S_LRC_PIN, I2S_DIN_PIN);
     return ESP_OK;
 }
 
-esp_err_t audio_player_play(const uint8_t *data, size_t size) {
-    if (!i2s_initialized) {
-        ESP_LOGE(TAG, "Audio player not initialized. Call audio_player_init() first.");
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    if (is_playing) {
-        ESP_LOGW(TAG, "Player already playing, stopping first");
-        audio_player_stop();
-        vTaskDelay(pdMS_TO_TICKS(100));  // Wait for task to stop
-    }
-
+esp_err_t audio_player_play(const uint8_t *data, size_t size, int64_t start_us)
+{
     if (data == NULL || size == 0) {
-        ESP_LOGE(TAG, "Invalid memory data");
         return ESP_ERR_INVALID_ARG;
     }
+    play_args_t parsed = {0};
+    esp_err_t ret = parse_wav(data, size, &parsed);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    parsed.start_us = start_us;
 
-    ESP_LOGI(TAG, "Starting playback from memory (size: %zu bytes)", size);
-
-    // Allocate playback context
-    playback_context_t *ctx = (playback_context_t *)malloc(sizeof(playback_context_t));
-    if (ctx == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate playback context");
+    audio_player_stop();
+    play_args_t *a = malloc(sizeof(*a));
+    if (a == NULL) {
         return ESP_ERR_NO_MEM;
     }
-
-    ctx->memory_data = data;
-    ctx->memory_size = size;
-    ctx->audio_buffer = NULL;  // Will be set in playback task
-    ctx->audio_buffer_size = 0;
-
-    is_playing = true;
-
-    // Create player task
-    BaseType_t ret = xTaskCreate(
-        audio_player_task,
-        "audio_player",
-        4096,  // Stack size
-        (void *)ctx,
-        5,     // Priority
-        &player_task_handle
-    );
-
-    if (ret != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create player task");
-        free(ctx);
-        is_playing = false;
+    *a = parsed;
+    atomic_store(&s_stop, false);
+    atomic_store(&s_playing, true);
+    // Higher priority than the video task so audio never underruns.
+    if (xTaskCreate(player_task, "audio_player", 4096, a, 6, NULL) != pdPASS) {
+        free(a);
+        atomic_store(&s_playing, false);
         return ESP_ERR_NO_MEM;
     }
-
     return ESP_OK;
 }
 
-esp_err_t audio_player_stop(void) {
-    if (!is_playing) {
+esp_err_t audio_player_stop(void)
+{
+    if (!atomic_load(&s_playing)) {
         return ESP_OK;
     }
-
-    ESP_LOGI(TAG, "Stopping audio playback");
-    is_playing = false;
-
-    // Wait for task to finish
-    if (player_task_handle != NULL) {
-        if (xTaskGetHandle("audio_player") != NULL) {
-            // Task still exists, wait a bit
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
+    atomic_store(&s_stop, true);
+    for (int i = 0; i < 200 && atomic_load(&s_playing); i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
-
-    return ESP_OK;
+    return atomic_load(&s_playing) ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 
-bool audio_player_is_playing(void) {
-    return is_playing;
+bool audio_player_is_playing(void)
+{
+    return atomic_load(&s_playing);
 }
 
-esp_err_t audio_player_set_volume(uint8_t volume) {
-    // MAX98357A doesn't have hardware volume control
-    // This is a placeholder for future implementation
-    // Volume could be controlled by software gain adjustment
-    if (volume > 100) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    ESP_LOGI(TAG, "Volume set to %d%% (not implemented for MAX98357A)", volume);
-    return ESP_OK;
+void audio_player_set_volume(uint8_t percent)
+{
+    atomic_store(&s_volume, percent > 100 ? 100 : percent);
 }
 
-#pragma GCC diagnostic pop
+uint8_t audio_player_get_volume(void)
+{
+    return atomic_load(&s_volume);
+}

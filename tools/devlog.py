@@ -7,7 +7,7 @@ Runs inside the ESP-IDF container (it has pyserial):
     tools/idf shell -c "python tools/devlog.py --reset"   # reboot, log boot
 
 Commands (single characters, see console_task in main/main.c):
-    p = play, s = stop
+    p = play, s = stop, 0-9 = volume 0-90 %, f = volume 100 %
 """
 import argparse
 import sys

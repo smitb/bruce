@@ -9,6 +9,7 @@
 #include "Media_Cache.h"
 #include "Zigbee.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "driver/usb_serial_jtag.h"
 
 static const char *TAG = "MAIN";
@@ -19,6 +20,9 @@ static const char *TAG = "MAIN";
 
 // Frame rate the cached clip was encoded at (moves into the media header in v2 phase 2)
 #define CLIP_FPS 12
+
+// Delay between a play request and the shared A/V start time
+#define PLAYBACK_START_LEAD_US (150 * 1000)
 
 // Global media pointers for Zigbee-triggered playback
 static const uint8_t *g_video_data = NULL;
@@ -55,12 +59,14 @@ static void playback_task(void *arg)
                  g_video_ready, g_video_size, g_audio_ready, g_audio_size);
         g_playback_requested = false;
         
-        // Start video playback
+        // Video and audio share one start time, far enough ahead for both
+        // players to set up (decoder, first frame, I2S preload).
+        const int64_t start_us = esp_timer_get_time() + PLAYBACK_START_LEAD_US;
         bool video_started = false;
         bool audio_started = false;
         
         if (g_video_ready) {
-            esp_err_t ret = mjpeg_player_play(g_video_data, g_video_size, CLIP_FPS, 0);
+            esp_err_t ret = mjpeg_player_play(g_video_data, g_video_size, CLIP_FPS, start_us);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to start video: %s", esp_err_to_name(ret));
             } else {
@@ -71,7 +77,7 @@ static void playback_task(void *arg)
         
         // Start audio playback
         if (g_audio_ready) {
-            esp_err_t ret = audio_player_play(g_audio_data, g_audio_size);
+            esp_err_t ret = audio_player_play(g_audio_data, g_audio_size, start_us);
             if (ret != ESP_OK) {
                 ESP_LOGE(TAG, "Failed to start audio: %s", esp_err_to_name(ret));
             } else {
@@ -130,7 +136,8 @@ static void zigbee_playback_callback(bool on)
  *
  * Single-character commands, so playback can be tested from a laptop
  * without a Zigbee coordinator (see tools/devlog.py):
- *   p = play (same as Zigbee ON), s = stop
+ *   p = play (same as Zigbee ON), s = stop,
+ *   0-9 = volume 0-90 %, f = volume 100 %
  */
 static void console_task(void *arg)
 {
@@ -140,7 +147,7 @@ static void console_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "Debug console ready: 'p' = play, 's' = stop");
+    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, 0-9/f = volume");
     uint8_t c;
     while (1) {
         if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) {
@@ -156,7 +163,15 @@ static void console_task(void *arg)
             mjpeg_player_stop();
             audio_player_stop();
             break;
+        case 'f':
+            audio_player_set_volume(100);
+            ESP_LOGI(TAG, "Console: volume 100%%");
+            break;
         default:
+            if (c >= '0' && c <= '9') {
+                audio_player_set_volume((c - '0') * 10);
+                ESP_LOGI(TAG, "Console: volume %d%%", (c - '0') * 10);
+            }
             break;
         }
     }
