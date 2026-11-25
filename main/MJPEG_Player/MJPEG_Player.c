@@ -126,6 +126,8 @@ static void player_task(void *arg)
     uint32_t frame_idx = 0, shown = 0, dropped = 0, bad = 0;
     int64_t decode_total_us = 0, decode_max_us = 0;
 
+    esp_lcd_panel_disp_sleep(panel_handle, false);
+
     jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
     cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;  // panel RAMCTRL is set to little endian
     cfg.rotate = JPEG_ROTATE_0D;                    // clips are pre-rotated by ffmpeg
@@ -237,6 +239,7 @@ static void player_task(void *arg)
 
 done:
     BK_Light(0);
+    esp_lcd_panel_disp_sleep(panel_handle, true);
     for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
         if (fb[i]) {
             jpeg_free_align(fb[i]);

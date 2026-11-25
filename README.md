@@ -11,7 +11,7 @@ Plays synced MJPEG video and WAV audio from flash on an ST7789T LCD with MAX9835
 - **ST7789T LCD**: 172x320 pixel display with backlight control
 - **MAX98357A Audio**: I2S audio output
 - **SD Card Support**: SPI-mode SD card for media storage
-- **Hardware JPEG Decoding**: Uses ESP_NEW_JPEG
+- **JPEG Decoding**: Software decoder (ESP_NEW_JPEG), double-buffered
 - **Auto-Off**: Switch turns OFF when playback completes
 
 ## How It Works
@@ -95,14 +95,15 @@ LCD and SD card share SPI2 bus (MOSI, SCLK). The Media Cache loads files to flas
 Create your video and audio files:
 
 ```bash
-# Convert video (172x320, 15fps, rotated for display orientation)
+# Convert video (172x320, 12 fps, rotated for display orientation).
+# The frame rate must match CLIP_FPS in main/main.c.
 ffmpeg -y -i input.mp4 \
   -vf "transpose=1,scale=172:320:force_original_aspect_ratio=increase,crop=172:320" \
-  -pix_fmt yuv420p -color_range jpeg -q:v 20 -r 15 \
+  -pix_fmt yuv420p -color_range jpeg -q:v 20 -r 12 \
   bruce.mjpeg
 
-# Convert audio (mono WAV, any sample rate)
-ffmpeg -i input.mp3 -ac 1 bruce.wav
+# Convert audio (16-bit mono WAV; 16 kHz keeps it small)
+ffmpeg -i input.mp3 -ac 1 -ar 16000 -c:a pcm_s16le bruce.wav
 ```
 
 ### 2. Copy to SD Card
@@ -173,7 +174,7 @@ Key settings in `main/main.c`:
 ## Dependencies
 
 ESP-IDF components (auto-downloaded via `idf_component.yml`):
-- `espressif/esp_new_jpeg`: Hardware JPEG decoder
+- `espressif/esp_new_jpeg`: JPEG decoder (software; the C6 has no JPEG hardware)
 - `espressif/led_strip`: WS2812 RGB LED driver
 - `espressif/esp-zigbee-lib`: Zigbee stack for ESP32-C6
 - `espressif/esp-zboss-lib`: ZBOSS Zigbee stack
@@ -211,10 +212,9 @@ ESP-IDF components (auto-downloaded via `idf_component.yml`):
 
 ## Performance
 
-- **Video FPS**: ~25 FPS (ESP32-C6 with hardware JPEG decoder)
-- **Audio**: 16kHz/44.1kHz mono (configurable via WAV file)
-- **Cache Load Time**: ~10-20 seconds for typical media
-- **Flash Wear**: Minimal (only writes when content changes)
+- **Video**: plays at the clip's encoded frame rate; decode ≈ 29 ms per 172x320 frame, overlapped with the 40 MHz SPI transfer, so up to ~24 fps works without dropped frames
+- **A/V sync**: audio and video start on one shared timestamp (measured start error: a few µs)
+- **Audio**: 16-bit mono WAV, 8–48 kHz (16 kHz recommended)
 
 ## License
 

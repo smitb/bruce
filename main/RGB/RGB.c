@@ -75,26 +75,3 @@ void RGB_Off(void)
     led_strip_set_pixel(led_strip, 0, 0, 0, 0);
     led_strip_refresh(led_strip);
 }
-
-void _RGB_Example(void *arg)
-{
-    static uint8_t i = 0;
-    while(1)
-    {
-        Set_RGB(RGB_Data[i][0]*3,RGB_Data[i][1]*3,RGB_Data[i][2]*3);
-        i++;
-        if(i >= 192) i = 0;
-        vTaskDelay(20 / portTICK_PERIOD_MS);
-    }
-}
-void RGB_Example(void)
-{
-    // RGB - ESP32-C6 is single core, use xTaskCreate
-    xTaskCreate(
-        _RGB_Example, 
-        "RGB Demo",
-        4096, 
-        NULL, 
-        4, 
-        NULL);
-}

@@ -55,7 +55,9 @@ void LCD_Init(void)
     // gpio_set_level(EXAMPLE_PIN_NUM_BK_LIGHT, EXAMPLE_LCD_BK_LIGHT_ON_LEVEL);
     
     BK_Init();                                                                                          // Initialize the backlight
-    BK_Light(75);
+    BK_Light(0);
+    // Panel sleeps until a clip plays (the MJPEG player wakes it).
+    ESP_ERROR_CHECK(esp_lcd_panel_disp_sleep(panel_handle, true));
 
 }
 
