@@ -30,3 +30,7 @@ CONFIG_ZB_ZED=y
 # Radio modes
 CONFIG_ZB_RADIO_NATIVE=y
 
+
+# Long file names for clips in the SD library
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255

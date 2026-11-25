@@ -27,6 +27,8 @@ typedef struct {
     size_t video_len;
     const uint8_t *audio;   // memory-mapped WAV
     size_t audio_len;
+    const uint8_t *raw;     // the whole .clip file
+    size_t raw_len;
 } media_clip_t;
 
 esp_err_t media_store_init(void);

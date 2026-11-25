@@ -7,6 +7,7 @@ idf_component_register(
                               "MJPEG_Player/MJPEG_Player.c"
                               "Audio_Player/Audio_Player.c"
                               "Media_Store/Media_Store.c"
+                              "Clip_Library/Clip_Library.c"
                               "Zigbee/Zigbee.c"
 
                          INCLUDE_DIRS
@@ -17,6 +18,7 @@ idf_component_register(
                               "./MJPEG_Player"
                               "./Audio_Player"
                               "./Media_Store"
+                              "./Clip_Library"
                               "./Zigbee"
                               "."
                        )

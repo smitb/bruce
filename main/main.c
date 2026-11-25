@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 #include "nvs.h"
 #include "Audio_Player.h"
+#include "Clip_Library.h"
 #include "MJPEG_Player.h"
 #include "Media_Store.h"
 #include "RGB.h"
@@ -28,6 +29,10 @@ typedef enum {
     EVT_STOP,       // Zigbee OFF or console 's'
     EVT_BLINK_JOINED,
     EVT_BLINK_REJOINED,
+    // Debug console: SD clip library round trip without Wi-Fi
+    EVT_LIB_LIST,
+    EVT_LIB_EXPORT,
+    EVT_LIB_ACTIVATE,
 } app_event_t;
 
 // All requests go through this queue to the playback task, which is the only
@@ -162,6 +167,58 @@ static bool play_clip(const media_clip_t *clip)
     return true;
 }
 
+static void log_progress(size_t done, size_t total, void *ctx)
+{
+    static int last = -1;
+    int pct = total ? (int)(done * 100 / total) : 100;
+    if (pct / 25 != last / 25 || pct == 100) {
+        ESP_LOGI(TAG, "  %d %%", pct);
+    }
+    last = pct == 100 ? -1 : pct;
+}
+
+/** Debug-console library commands (the web page uses the same calls). */
+static void library_command(app_event_t evt)
+{
+    if (clip_library_open() != ESP_OK) {
+        return;
+    }
+    static library_clip_t lib[STORE_MAX_CLIPS];
+    int n = clip_library_list(lib, STORE_MAX_CLIPS);
+    if (evt == EVT_LIB_LIST) {
+        for (int i = 0; i < n; i++) {
+            ESP_LOGI(TAG, "  %-30s %7u KB  %.2f s @ %u fps%s", lib[i].name, (unsigned)(lib[i].size / 1024),
+                     lib[i].duration_s, lib[i].fps, lib[i].valid ? "" : "  INVALID");
+        }
+        ESP_LOGI(TAG, "%d clip(s) in library", n);
+    } else if (evt == EVT_LIB_EXPORT) {
+        for (int i = 0; i < media_store_count(); i++) {
+            const media_clip_t *c = media_store_get(i);
+            clip_upload_t *up = NULL;
+            esp_err_t ret = clip_library_upload_begin(c->name, c->raw_len, &up);
+            for (size_t off = 0; ret == ESP_OK && off < c->raw_len; off += 4096) {
+                size_t len = c->raw_len - off < 4096 ? c->raw_len - off : 4096;
+                ret = clip_library_upload_write(up, c->raw + off, len);
+            }
+            if (up) {
+                esp_err_t end = clip_library_upload_end(up, ret == ESP_OK);
+                ret = ret == ESP_OK ? end : ret;
+            }
+            ESP_LOGI(TAG, "Export %s: %s", c->name, esp_err_to_name(ret));
+        }
+    } else if (evt == EVT_LIB_ACTIVATE) {
+        const char *names[STORE_MAX_CLIPS];
+        for (int i = 0; i < n; i++) {
+            names[i] = lib[i].name;
+        }
+        int64_t t = esp_timer_get_time();
+        esp_err_t ret = clip_library_activate(names, n, log_progress, NULL);
+        ESP_LOGI(TAG, "Activate %d clip(s): %s in %.1f s, %d in flash", n, esp_err_to_name(ret),
+                 (esp_timer_get_time() - t) / 1e6, media_store_count());
+    }
+    clip_library_close();
+}
+
 static void playback_task(void *arg)
 {
     app_event_t evt;
@@ -189,6 +246,11 @@ static void playback_task(void *arg)
         case EVT_BLINK_REJOINED:
             blink(0, 255, 0, 2, 100);
             break;
+        case EVT_LIB_LIST:
+        case EVT_LIB_EXPORT:
+        case EVT_LIB_ACTIVATE:
+            library_command(evt);
+            break;
         }
     }
 }
@@ -212,7 +274,8 @@ static void on_zigbee_status(zigbee_status_t status)
  * Debug console on the USB-Serial-JTAG port (the board's USB-C), so playback
  * can be tested from a laptop without a coordinator (see tools/devlog.py):
  *   p = play, s = stop, m = toggle random/sequential,
- *   0-9 = volume 0-90 %, f = volume 100 %
+ *   0-9 = volume 0-90 %, f = volume 100 %,
+ *   L = list SD library, E = export flash clips to SD, A = activate whole SD library
  */
 static void console_task(void *arg)
 {
@@ -235,6 +298,8 @@ static void console_task(void *arg)
         } else if (c == 's') {
             ESP_LOGI(TAG, "Console: stop");
             post_event(EVT_STOP);
+        } else if (c == 'L' || c == 'E' || c == 'A') {
+            post_event(c == 'L' ? EVT_LIB_LIST : c == 'E' ? EVT_LIB_EXPORT : EVT_LIB_ACTIVATE);
         } else if (c == 'm') {
             s_play_mode = s_play_mode == PLAY_RANDOM ? PLAY_SEQUENTIAL : PLAY_RANDOM;
             save_selection();

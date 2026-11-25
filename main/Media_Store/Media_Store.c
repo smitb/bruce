@@ -71,6 +71,8 @@ static bool validate_clip(const store_entry_t *e, const uint8_t *data, media_cli
     out->video_len = h.video_len;
     out->audio = data + h.audio_offset;
     out->audio_len = h.audio_len;
+    out->raw = data;
+    out->raw_len = e->size;
     return true;
 bad:
     ESP_LOGW(TAG, "Skipping clip '%.*s': %s", STORE_NAME_LEN, e->name, why);
