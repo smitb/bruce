@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Write a media partition image (from tools/pack_media.py) to the ornament
+# over USB. Only the 'media' partition is written: app, NVS and Zigbee
+# pairing stay as they are.
+#
+#   tools/upload_media --usb [build/media.bin]
+#
+# (The normal way to change clips is the web page in upload mode.)
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${1:-}" = "--usb" ] || { echo "usage: $0 --usb [image]  (Wi-Fi upload: use the web page)" >&2; exit 2; }
+image="$(realpath "${2:-$PROJECT_DIR/build/media.bin}")"
+case "$image" in
+    "$PROJECT_DIR"/*) rel="${image#"$PROJECT_DIR"/}" ;;
+    *) echo "image must be inside the project directory (it is mounted into the container)" >&2; exit 2 ;;
+esac
+[ -f "$image" ] || { echo "no such file: $image (run tools/pack_media.py first)" >&2; exit 1; }
+
+port="${ESPPORT:-}"
+if [ -z "$port" ]; then
+    for p in /dev/ttyACM* /dev/ttyUSB*; do [ -e "$p" ] && { port="$p"; break; }; done
+fi
+[ -n "$port" ] || { echo "no serial port found; plug in the ornament or set ESPPORT" >&2; exit 1; }
+
+ESPPORT="$port" exec "$PROJECT_DIR/tools/idf" shell -c \
+    "parttool.py --port '$port' --baud 460800 write_partition --partition-name media --input '/project/$rel'"
