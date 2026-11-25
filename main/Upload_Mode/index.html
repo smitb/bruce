@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ode to Bruce</title>
+<style>
+  :root { --bg:#f6f4ef; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#e3e0d8;
+          --accent:#b3261e; --ok:#1f7a3d; --bar:#d9d5cb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#121214; --card:#1c1c1f; --ink:#ececef; --mute:#9a9aa2; --line:#2c2c31;
+            --accent:#e5534b; --ok:#3fb06a; --bar:#34343a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  h2 { font-size:15px; margin:0 0 10px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); }
+  .sub { color:var(--mute); margin:0 0 18px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin:14px 0; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { font-weight:600; color:var(--mute); font-size:13px; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  tr:last-child td { border-bottom:0; }
+  .empty { color:var(--mute); padding:8px 0; }
+  button, .file { font:inherit; border-radius:8px; border:1px solid var(--line); background:var(--card);
+                  color:var(--ink); padding:7px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.link { border:0; background:none; color:var(--accent); padding:2px 4px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .meter { height:10px; background:var(--bar); border-radius:6px; overflow:hidden; margin:10px 0 4px; }
+  .meter > div { height:100%; background:var(--ok); width:0; transition:width .2s; }
+  .meter.over > div { background:var(--accent); }
+  .hint { color:var(--mute); font-size:13px; }
+  .msg { margin-top:10px; min-height:1.4em; }
+  .msg.err { color:var(--accent); }
+  .msg.ok { color:var(--ok); }
+  input[type=text], input[type=password] { font:inherit; padding:7px 9px; border-radius:8px;
+         border:1px solid var(--line); background:var(--bg); color:var(--ink); width:100%; }
+  label { display:block; margin:8px 0 4px; color:var(--mute); font-size:13px; }
+  details summary { cursor:pointer; color:var(--mute); }
+  input[type=file] { display:none; }
+  .tag { font-size:12px; color:var(--ok); margin-left:6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ode to Bruce</h1>
+  <p class="sub" id="status">Connecting…</p>
+
+  <section>
+    <h2>1 · Add clips to the library</h2>
+    <div class="row">
+      <label class="file" for="files" style="margin:0">Choose .clip files…</label>
+      <input type="file" id="files" accept=".clip" multiple>
+      <span class="hint">Make them with <code>tools/encode_clip.py</code>. Stored on the SD card.</span>
+    </div>
+    <div class="meter" id="upbar" hidden><div></div></div>
+    <div class="msg" id="upmsg"></div>
+  </section>
+
+  <section>
+    <h2>2 · Choose what the ornament plays</h2>
+    <table>
+      <thead><tr><th></th><th>Clip</th><th class="num">Length</th><th class="num">Size</th><th></th></tr></thead>
+      <tbody id="lib"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+    </table>
+    <div class="meter" id="budget"><div></div></div>
+    <div class="hint" id="budgettext"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" id="activate">Write to ornament</button>
+      <span class="hint" id="actmsg"></span>
+    </div>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <span class="hint">Finished? The ornament restarts and rejoins Zigbee.</span>
+      <button id="done">Done</button>
+    </div>
+    <details style="margin-top:12px">
+      <summary>Wi-Fi settings</summary>
+      <p class="hint">The ornament joins this network in upload mode. Without it, it starts its own network (shown on its screen).</p>
+      <label for="ssid">Network name</label><input type="text" id="ssid" autocomplete="off">
+      <label for="pass">Password</label><input type="password" id="pass">
+      <div class="row" style="margin-top:10px"><button id="savewifi">Save and restart</button></div>
+    </details>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SECTOR = 4096;
+let info = null, library = [], busy = false;
+
+const kb = n => (n / 1024).toFixed(0) + ' KB';
+const mb = n => (n / 1048576).toFixed(1) + ' MB';
+const slot = n => Math.ceil(n / SECTOR) * SECTOR;
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function msg(el, text, cls) { el.textContent = text; el.className = 'msg ' + (cls || ''); }
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const t = await r.text();
+  if (!r.ok) throw new Error(t || r.statusText);
+  return t ? JSON.parse(t) : {};
+}
+
+async function refresh() {
+  info = await api('/api/info');
+  library = (await api('/api/library')).clips;
+  const active = new Set(info.flash.clips.map(c => c.name));
+  $('status').textContent = `${info.flash.clips.length} clip(s) on the ornament · ` +
+      `SD card ${info.sd.mounted ? mb(info.sd.free) + ' free' : 'not found'} · ${info.wifi}`;
+  const rows = library.map(c => `<tr>
+      <td><input type="checkbox" data-name="${esc(c.name)}" ${active.has(c.name) ? 'checked' : ''} ${c.valid ? '' : 'disabled'}></td>
+      <td>${esc(c.name)}${active.has(c.name) ? '<span class="tag">on ornament</span>' : ''}${c.valid ? '' : ' <span class="hint">(damaged)</span>'}</td>
+      <td class="num">${c.duration.toFixed(1)} s</td>
+      <td class="num">${kb(c.size)}</td>
+      <td class="num"><button class="link" data-del="${esc(c.name)}">Delete</button></td></tr>`);
+  $('lib').innerHTML = rows.join('') || '<tr><td colspan="5" class="empty">No clips yet: add some above.</td></tr>';
+  $('lib').querySelectorAll('input').forEach(cb => cb.onchange = budget);
+  $('lib').querySelectorAll('[data-del]').forEach(b => b.onclick = () => del(b.dataset.del));
+  budget();
+}
+
+function selected() {
+  return [...$('lib').querySelectorAll('input:checked')].map(cb => cb.dataset.name);
+}
+
+function budget() {
+  const names = new Set(selected());
+  const used = SECTOR + library.filter(c => names.has(c.name)).reduce((a, c) => a + slot(c.size), 0);
+  const secs = library.filter(c => names.has(c.name)).reduce((a, c) => a + c.duration, 0);
+  const cap = info.flash.capacity, over = used > cap;
+  $('budget').className = 'meter' + (over ? ' over' : '');
+  $('budget').firstElementChild.style.width = Math.min(100, 100 * used / cap) + '%';
+  $('budgettext').textContent = `${names.size} clip(s), ${secs.toFixed(1)} s, ${mb(used)} of ${mb(cap)}` +
+      (over ? ' — too much, untick something' : '');
+  $('activate').disabled = busy || over || names.size === 0;
+}
+
+function upload(file) {
+  return new Promise((resolve, reject) => {
+    const name = file.name.replace(/\.clip$/i, '');
+    const x = new XMLHttpRequest();
+    x.open('PUT', '/api/library/' + encodeURIComponent(name));
+    x.upload.onprogress = e => { $('upbar').firstElementChild.style.width = (100 * e.loaded / e.total) + '%'; };
+    x.onload = () => x.status < 300 ? resolve() : reject(new Error(x.responseText || x.statusText));
+    x.onerror = () => reject(new Error('connection lost'));
+    x.send(file);
+  });
+}
+
+$('files').onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  if (!files.length) return;
+  busy = true; budget(); $('upbar').hidden = false;
+  let ok = 0;
+  for (const f of files) {
+    msg($('upmsg'), `Uploading ${f.name} (${ok + 1} of ${files.length})…`);
+    try { await upload(f); ok++; }
+    catch (err) { msg($('upmsg'), `${f.name}: ${err.message}`, 'err'); busy = false; $('upbar').hidden = true; await refresh(); return; }
+  }
+  msg($('upmsg'), `${ok} clip(s) added to the library.`, 'ok');
+  busy = false; $('upbar').hidden = true;
+  await refresh();
+};
+
+async function del(name) {
+  if (!confirm(`Delete "${name}" from the library? (It stays on the ornament until you write a new set.)`)) return;
+  try { await api('/api/library/' + encodeURIComponent(name), {method: 'DELETE'}); }
+  catch (err) { alert(err.message); }
+  await refresh();
+}
+
+$('activate').onclick = async () => {
+  busy = true; budget();
+  try {
+    await api('/api/activate', {method: 'POST', body: JSON.stringify(selected())});
+    for (;;) {
+      await new Promise(r => setTimeout(r, 500));
+      const p = await api('/api/progress');
+      $('actmsg').textContent = p.total ? `Writing… ${Math.round(100 * p.done / p.total)} %` : 'Writing…';
+      if (p.state !== 'activating') {
+        $('actmsg').textContent = p.state === 'error' ? 'Failed: ' + p.message : 'Done — the ornament now plays these clips.';
+        break;
+      }
+    }
+  } catch (err) { $('actmsg').textContent = 'Failed: ' + err.message; }
+  busy = false;
+  await refresh();
+};
+
+$('done').onclick = async () => {
+  await api('/api/done', {method: 'POST'}).catch(() => {});
+  document.body.innerHTML = '<main><h1>Restarting</h1><p class="sub">The ornament is back to normal. You can close this page.</p></main>';
+};
+
+$('savewifi').onclick = async () => {
+  const ssid = $('ssid').value.trim();
+  if (!ssid) return;
+  await api('/api/wifi', {method: 'POST', body: JSON.stringify({ssid, password: $('pass').value})}).catch(() => {});
+  document.body.innerHTML = `<main><h1>Restarting</h1><p class="sub">The ornament now tries to join “${esc(ssid)}”. Reconnect to that network and open http://bruce.local</p></main>`;
+};
+
+refresh().catch(err => { $('status').textContent = 'Cannot reach the ornament: ' + err.message; });
+</script>
+</body>
+</html>

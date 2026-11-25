@@ -8,6 +8,8 @@ idf_component_register(
                               "Audio_Player/Audio_Player.c"
                               "Media_Store/Media_Store.c"
                               "Clip_Library/Clip_Library.c"
+                              "Upload_Mode/Upload_Mode.c"
+                              "LCD_Driver/LCD_Text.c"
                               "Zigbee/Zigbee.c"
 
                          INCLUDE_DIRS
@@ -19,6 +21,9 @@ idf_component_register(
                               "./Audio_Player"
                               "./Media_Store"
                               "./Clip_Library"
+                              "./Upload_Mode"
                               "./Zigbee"
                               "."
+
+                         EMBED_TXTFILES "Upload_Mode/index.html"
                        )

@@ -272,15 +272,7 @@ esp_err_t zigbee_init(void)
 {
     ESP_LOGI(TAG, "Initializing Zigbee...");
 
-    // Initialize NVS (required for Zigbee)
-    esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS flash init failed, erasing...");
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ret = nvs_flash_init();
-    }
-    ESP_RETURN_ON_ERROR(ret, TAG, "Failed to initialize NVS");
-
+    // NVS is initialised by app_main (also needed in upload mode).
     // Initialize the Zigbee platform
     esp_zb_platform_config_t config = {
         .radio_config = {

@@ -2,17 +2,21 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "driver/gpio.h"
 #include "driver/usb_serial_jtag.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#include "nvs_flash.h"
 #include "Audio_Player.h"
 #include "Clip_Library.h"
 #include "MJPEG_Player.h"
 #include "Media_Store.h"
 #include "RGB.h"
 #include "ST7789.h"
+#include "Upload_Mode.h"
 #include "Zigbee.h"
 
 static const char *TAG = "MAIN";
@@ -123,7 +127,10 @@ static const media_clip_t *pick_clip(void)
  */
 static bool play_clip(const media_clip_t *clip)
 {
-    ESP_LOGI(TAG, "Playing '%s' (%.2f s @ %u fps)", clip->name, clip->duration_s, clip->fps);
+    ESP_LOGI(TAG, "Playing '%s' (%.2f s @ %u fps), free heap %u KB, largest block %u KB",
+             clip->name, clip->duration_s, clip->fps,
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DMA) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_DMA) / 1024));
     // Video and audio share one start time, far enough ahead for both
     // players to set up (decoder, first frame, I2S preload).
     const int64_t start_us = esp_timer_get_time() + PLAYBACK_START_LEAD_US;
@@ -275,7 +282,8 @@ static void on_zigbee_status(zigbee_status_t status)
  * can be tested from a laptop without a coordinator (see tools/devlog.py):
  *   p = play, s = stop, m = toggle random/sequential,
  *   0-9 = volume 0-90 %, f = volume 100 %,
- *   L = list SD library, E = export flash clips to SD, A = activate whole SD library
+ *   L = list SD library, E = export flash clips to SD, A = activate whole SD library,
+ *   U = restart into upload mode, N = leave upload mode
  */
 static void console_task(void *arg)
 {
@@ -298,6 +306,10 @@ static void console_task(void *arg)
         } else if (c == 's') {
             ESP_LOGI(TAG, "Console: stop");
             post_event(EVT_STOP);
+        } else if (c == 'U') {
+            upload_mode_request_restart();
+        } else if (c == 'N') {
+            upload_mode_exit_restart();
         } else if (c == 'L' || c == 'E' || c == 'A') {
             post_event(c == 'L' ? EVT_LIB_LIST : c == 'E' ? EVT_LIB_EXPORT : EVT_LIB_ACTIVATE);
         } else if (c == 'm') {
@@ -312,12 +324,55 @@ static void console_task(void *arg)
     }
 }
 
+/** Hold the BOOT button (GPIO9) for 3 s to restart into upload mode. */
+#define BOOT_BUTTON_GPIO  GPIO_NUM_9
+#define BOOT_HOLD_MS      3000
+
+static void button_task(void *arg)
+{
+    // GPIO9 is a strapping pin, but only sampled at reset; reading it later is fine.
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << BOOT_BUTTON_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    gpio_config(&io);
+    int held_ms = 0;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        held_ms = gpio_get_level(BOOT_BUTTON_GPIO) == 0 ? held_ms + 50 : 0;
+        if (held_ms >= BOOT_HOLD_MS) {
+            ESP_LOGI(TAG, "BOOT held: upload mode");
+            upload_mode_request_restart();
+        }
+    }
+}
+
+static void init_nvs(void)
+{
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS unreadable, erasing");
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(ret);
+}
+
 void app_main(void)
 {
+    init_nvs();
     RGB_Init();
     RGB_Off();
 
     s_events = xQueueCreate(8, sizeof(app_event_t));
+    xTaskCreate(console_task, "console", 3072, NULL, 2, NULL);
+
+    if (upload_mode_requested()) {
+        LCD_Init();
+        media_store_init();
+        upload_mode_run();   // does not return
+    }
 
     // Callbacks first, so no Zigbee event is missed during the rest of startup.
     zigbee_register_on_off_callback(on_zigbee_on_off);
@@ -335,8 +390,13 @@ void app_main(void)
     audio_player_init();
     load_selection();
     media_store_init();
+    // Nothing to play: go and get clips, unless we just came from upload mode
+    // (then stay here, so Zigbee keeps working and we don't loop).
+    if (!upload_mode_just_left() && media_store_count() == 0) {
+        upload_mode_request_restart();
+    }
 
     xTaskCreate(playback_task, "playback", 4096, NULL, 5, NULL);
-    xTaskCreate(console_task, "console", 3072, NULL, 2, NULL);
+    xTaskCreate(button_task, "button", 2048, NULL, 2, NULL);
     ESP_LOGI(TAG, "Ready - waiting for Zigbee ON");
 }
