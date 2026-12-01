@@ -14,15 +14,16 @@ __pycache__/
 *.swo
 *~
 
-# Dependencies (managed by IDF)
+# Dependencies (downloaded by the IDF component manager; dependencies.lock is committed)
 managed_components/
-dependencies.lock
 
-# Media files (large video/audio files)
-media/
+# Clips and source videos (copyrighted film excerpts stay out of the repo)
+clips/
+*.clip
 *.mp4
+*.mkv
+*.mov
+*.avi
 *.mjpeg
 *.wav
-*.aac
 *.bin
-*.raw
