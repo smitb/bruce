@@ -5,7 +5,7 @@
  * Reading: media_store_init() validates the index and every clip (header and
  * CRCs) and memory-maps them; damaged clips are skipped.
  *
- * Writing (upload mode only, nothing may be playing):
+ * Writing (upload mode or debug console key A; nothing may be playing):
  *   media_store_begin()                 erases the index -> store reads as empty
  *   media_store_add(name, size, &slot)  reserves and erases space for one clip
  *   media_store_write(slot, ...)        streams the clip's bytes into it

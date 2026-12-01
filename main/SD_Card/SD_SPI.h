@@ -2,8 +2,10 @@
 /*
  * SD card on SPI2, shared with the LCD (LCD_Init() must run first; it
  * initialises the bus including the SD card's MISO line).
- * Used only in upload mode, as the clip library; never during playback.
+ * Used in upload mode (and by the debug console keys L/E/A when idle) as the
+ * clip library; never during playback.
  */
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "ST7789.h"

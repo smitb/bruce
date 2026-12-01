@@ -277,8 +277,3 @@ void audio_player_set_volume(uint8_t percent)
 {
     atomic_store(&s_volume, percent > 100 ? 100 : percent);
 }
-
-uint8_t audio_player_get_volume(void)
-{
-    return atomic_load(&s_volume);
-}

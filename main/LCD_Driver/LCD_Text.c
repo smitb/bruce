@@ -70,11 +70,6 @@ int lcd_text(int x, int y, const char *s, uint16_t color, int scale)
     return x;
 }
 
-int lcd_text_width(const char *s, int scale)
-{
-    return (int)strlen(s) * FONT_W * scale;
-}
-
 void lcd_canvas_show(void)
 {
     esp_lcd_panel_draw_bitmap(panel_handle, Offset_X, Offset_Y,

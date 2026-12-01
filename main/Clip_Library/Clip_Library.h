@@ -1,7 +1,7 @@
 #pragma once
 /*
  * Clip_Library: .clip files on the SD card (/sdcard/clips/NAME.clip).
- * Upload mode only: clips are uploaded into the library, and a chosen set is
+ * Used in upload mode (and by the debug console keys L/E/A when idle): clips are uploaded into the library, and a chosen set is
  * copied ("activated") into the media flash partition for playback.
  * Every byte that comes in (upload) or goes out (activate) is checked
  * against the clip's header and CRCs while streaming.

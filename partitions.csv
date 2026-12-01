@@ -1,4 +1,4 @@
-# ESP-IDF Partition Table for ESP32-C6 Video Player with Zigbee Support
+# ESP-IDF partition table for the Ode to Bruce ornament (ESP32-C6, 8 MB flash)
 # Name,   Type, SubType, Offset,  Size, Flags
 # Notes: 8MB flash = 0x800000 bytes total. Keep the factory and Zigbee
 # partitions at these offsets: moving zb_storage loses the Zigbee pairing.
@@ -11,6 +11,7 @@ zb_storage, data, fat,   0x1A0000, 0x10000,
 # Zigbee factory configuration (required by Zigbee stack)
 zb_fct,   data, fat,     0x1B0000, 0x1000,
 # Media partition: the active clips (see tools/clipfmt.py). 64KB aligned for
-# memory mapping; runs to the end of flash (6.25MB).
+# memory mapping (0x1B1000-0x1BFFFF stays unused for that); runs to the end of
+# flash (6.25MB).
 media,    data, 0x40,    0x1C0000, 0x640000,
 

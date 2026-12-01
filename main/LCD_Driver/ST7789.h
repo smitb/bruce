@@ -10,22 +10,19 @@
 #include "driver/spi_master.h"
 #include "esp_err.h"
 #include "esp_log.h"
-// #include "lvgl.h"  // LVGL disabled
 #include "driver/ledc.h"
 
 #include "Vernon_ST7789T.h"
-// #include "LVGL_Driver.h"  // LVGL disabled
-// LCD SPI GPIO
-// Using SPI2 
+
+// LCD on SPI2 (shared with the SD card)
 #define LCD_HOST  SPI2_HOST
 
 // 40 MHz: one 172x320 RGB565 frame (110 KB) takes ~22 ms instead of ~73 ms at 12 MHz.
 // SCLK/MOSI are routed through the GPIO matrix (not the SPI2 IOMUX pins), so stay at <= 40 MHz.
 #define EXAMPLE_LCD_PIXEL_CLOCK_HZ     (40 * 1000 * 1000)
-#define EXAMPLE_LCD_BK_LIGHT_ON_LEVEL  1
-#define EXAMPLE_LCD_BK_LIGHT_OFF_LEVEL !EXAMPLE_LCD_BK_LIGHT_ON_LEVEL
 #define EXAMPLE_PIN_NUM_SCLK           7
 #define EXAMPLE_PIN_NUM_MOSI           6
+#define EXAMPLE_PIN_NUM_MISO           5   // used by the SD card only (SD_PIN_MISO)
 #define EXAMPLE_PIN_NUM_LCD_CS         14
 #define EXAMPLE_PIN_NUM_LCD_DC         15
 #define EXAMPLE_PIN_NUM_LCD_RST        21
@@ -41,11 +38,10 @@
 #define Offset_Y 0
 
 
-#define LEDC_HS_TIMER          LEDC_TIMER_0
+// Backlight PWM
+#define LEDC_BK_TIMER          LEDC_TIMER_0
 #define LEDC_LS_MODE           LEDC_LOW_SPEED_MODE
-#define LEDC_HS_CH0_GPIO       EXAMPLE_PIN_NUM_BK_LIGHT
-#define LEDC_HS_CH0_CHANNEL    LEDC_CHANNEL_0
-#define LEDC_TEST_DUTY         (4000)
+#define LEDC_BK_CHANNEL        LEDC_CHANNEL_0
 #define LEDC_ResolutionRatio   LEDC_TIMER_13_BIT
 #define LEDC_MAX_Duty          ((1 << LEDC_ResolutionRatio) - 1)
 
@@ -53,7 +49,7 @@
 extern esp_lcd_panel_handle_t panel_handle;
 extern esp_lcd_panel_io_handle_t lcd_io_handle;  // for on_color_trans_done callbacks
 
-void BK_Init(void);                             // Initialize the LCD backlight, which has been called in the LCD_Init function, ignore it                                                         
-void BK_Light(uint8_t Light);                   // Call this function to adjust the brightness of the backlight. The value of the parameter Light ranges from 0 to 100
+void BK_Init(void);                             // Set up the backlight PWM (called by LCD_Init)
+void BK_Light(uint8_t Light);                   // Backlight brightness, 0..100
 
-void LCD_Init(void);                     // Call this function to initialize the screen (must be called in the main function) !!!!!
+void LCD_Init(void);                            // Init SPI2, the panel and the backlight; call before SD_Init

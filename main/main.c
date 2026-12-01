@@ -165,7 +165,7 @@ static bool play_clip(const media_clip_t *clip)
             if (evt == EVT_PLAY) {
                 ESP_LOGI(TAG, "Already playing, ON ignored");
             }
-            // Blink requests are dropped while the LED is busy cycling.
+            // Other requests (LED blinks, console L/E/A) are dropped while playing.
         }
         Set_RGB_From_Data(color, RGB_BRIGHTNESS);
         color = (color + 1) % RGB_DATA_SIZE;
@@ -293,7 +293,8 @@ static void console_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume");
+    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, "
+                  "U/N = upload mode on/off, L/E/A = SD library list/export/activate");
     uint8_t c;
     while (1) {
         if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) {

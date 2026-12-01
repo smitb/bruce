@@ -17,7 +17,7 @@
 esp_err_t audio_player_init(void);
 
 /**
- * @brief Play a WAV clip (16-bit PCM, mono, any sample rate) from memory once.
+ * @brief Play a WAV clip (16-bit PCM, mono, 8-48 kHz) from memory once.
  *
  * The WAV header is validated before this returns. The DMA buffers are
  * preloaded and output starts at @p start_us, so audio and video passed the
@@ -40,11 +40,7 @@ esp_err_t audio_player_stop(void);
 bool audio_player_is_playing(void);
 
 /**
- * @brief Set the output volume in percent (0-100, default 100). Takes effect immediately.
+ * @brief Set the output volume in percent (0-100, default 100). Applies within ~1/4 s (already queued DMA audio keeps the old volume).
  */
 void audio_player_set_volume(uint8_t percent);
 
-/**
- * @brief Current volume in percent.
- */
-uint8_t audio_player_get_volume(void);

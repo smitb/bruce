@@ -1,5 +1,5 @@
 # ESP-IDF SDK Configuration Defaults
-# Target: ESP32-C6 (change to your target if different)
+# Target: ESP32-C6 only (native 802.15.4 radio for Zigbee, 8 MB flash layout)
 CONFIG_IDF_TARGET="esp32c6"
 
 # Serial flasher config
@@ -12,13 +12,11 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # FreeRTOS
 CONFIG_FREERTOS_HZ=1000
 
-# Partition table - use custom for Zigbee storage
+# Partition table: custom (factory app, Zigbee storage, media)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
-CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
-# Disable Bluetooth (can't use both BLE and Zigbee simultaneously on ESP32-C6)
-# The 802.15.4 radio is shared between Zigbee and Thread
+# Bluetooth is not used; disabling it saves flash and RAM
 CONFIG_BT_ENABLED=n
 
 # IEEE 802.15.4 Radio (required for Zigbee on ESP32-C6)
@@ -29,7 +27,6 @@ CONFIG_ZB_ENABLED=y
 CONFIG_ZB_ZED=y
 # Radio modes
 CONFIG_ZB_RADIO_NATIVE=y
-
 
 # Long file names for clips in the SD library
 CONFIG_FATFS_LFN_HEAP=y
@@ -42,7 +39,7 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 
 # Keep Wi-Fi/lwIP code in flash instead of IRAM: on the C6 IRAM is shared with
-# the heap, and the video player needs ~240 KB of it. Upload speed is not critical.
+# the heap, and the video player needs ~220 KB of it. Upload speed is not critical.
 CONFIG_ESP_WIFI_IRAM_OPT=n
 CONFIG_ESP_WIFI_EXTRA_IRAM_OPT=n
 CONFIG_ESP_WIFI_RX_IRAM_OPT=n

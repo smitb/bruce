@@ -1,9 +1,10 @@
 #pragma once
 
-#include "driver/gpio.h"
+/* WS2812 RGB LED on the board (based on the Waveshare demo). */
+#include <stdint.h>
 #include "led_strip.h"
 
-#define BLINK_GPIO 8
+#define RGB_LED_GPIO 8
 #define RGB_DATA_SIZE 192  // Number of color entries in RGB_Data
 
 void RGB_Init(void);

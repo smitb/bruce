@@ -3,7 +3,8 @@
  * @brief Zigbee HA On/Off Light module for ESP32-C6
  * 
  * This module implements a Zigbee Home Automation On/Off Light device
- * that controls the onboard RGB LED and triggers video playback.
+ * ("Ode to Bruce", mWerks). It reports On/Off commands and network events to
+ * the application through callbacks; it does not touch the players or the LED.
  * 
  * Based on ESP-Zigbee-SDK HA_on_off_light example:
  * https://github.com/espressif/esp-zigbee-sdk/tree/main/examples/esp_zigbee_HA_sample/HA_on_off_light
@@ -54,7 +55,7 @@ esp_err_t zigbee_init(void);
  * 
  * Starts the Zigbee main task which handles:
  * - Network steering (joining a network)
- * - On/Off attribute callbacks (LED control)
+ * - On/Off attribute changes (forwarded to the on/off callback)
  * - Zigbee stack events
  * 
  * @return ESP_OK on success, error code otherwise
@@ -102,7 +103,8 @@ void zigbee_register_status_callback(zigbee_status_callback_t callback);
  * @brief Set the switch state and report it to the coordinator.
  *
  * Safe to call from any application task (takes the Zigbee stack lock).
- * Used to turn the switch OFF when playback ends.
+ * Used to report ON when playback starts from the console, and OFF when
+ * playback ends, is stopped or fails.
  *
  * @param on true for ON, false for OFF
  */

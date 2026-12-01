@@ -2,10 +2,9 @@
  * @file Zigbee.c
  * @brief Zigbee HA On/Off Light implementation for ESP32-C6
  * 
- * Implements a Zigbee Home Automation On/Off Light device that triggers
- * video/audio playback. When the switch is turned ON via Zigbee, it
- * triggers playback with RGB LED cycling. Switch auto-turns OFF when
- * playback completes.
+ * Implements a Zigbee Home Automation On/Off Light device. On/Off changes are
+ * passed to the application's callback (main.c starts or stops a clip); the
+ * application switches it back OFF via zigbee_set_on_off() when playback ends.
  * 
  * Based on ESP-Zigbee-SDK HA_on_off_light example.
  */
@@ -13,12 +12,10 @@
 #include "Zigbee.h"
 
 #include <stdatomic.h>
-#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_check.h"
-#include "nvs_flash.h"
 
 #include "esp_zigbee_core.h"
 
@@ -258,7 +255,7 @@ static void zigbee_task(void *pvParameters)
     // Register the action handler callback
     esp_zb_core_action_handler_register(zb_action_handler);
 
-    // Set the primary channel mask (common Zigbee channels)
+    // Scan all Zigbee channels (11-26)
     esp_zb_set_primary_network_channel_set(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);
 
     ESP_LOGI(TAG, "Zigbee stack configured, starting...");
