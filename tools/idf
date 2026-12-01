@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Run idf.py inside the Espressif ESP-IDF Docker image (no host install needed).
+#
+#   tools/idf build
+#   tools/idf -p /dev/ttyACM0 flash monitor     (Ctrl+] leaves the monitor)
+#   tools/idf shell                             (bash inside the container)
+#
+# Env overrides: IDF_IMAGE (default below), ESPPORT (serial port to pass in).
+set -euo pipefail
+
+IDF_IMAGE="${IDF_IMAGE:-espressif/idf:v5.3.2}"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/bruce-idf"
+mkdir -p "$CACHE_DIR"
+
+args=(
+    --rm
+    -v "$PROJECT_DIR":/project -w /project
+    --user "$(id -u):$(id -g)"
+    # Writable HOME for the component manager cache and ccache, kept between runs.
+    -v "$CACHE_DIR":/home/idf -e HOME=/home/idf
+    -e IDF_CCACHE_ENABLE=1 -e CCACHE_DIR=/home/idf/ccache
+    -e IDF_EXPORT_QUIET=1
+)
+[ -t 0 ] && [ -t 1 ] && args+=(-it)
+
+# Serial port: the -p/--port argument, else ESPPORT, else the first ttyACM/ttyUSB found.
+# ("shell" is only recognised as the first argument.)
+port="${ESPPORT:-}"
+prev=""
+for a in "$@"; do
+    case "$prev" in -p|--port) port="$a" ;; esac
+    case "$a" in --port=*) port="${a#--port=}" ;; esac
+    prev="$a"
+done
+if [ -z "$port" ]; then
+    for p in /dev/ttyACM* /dev/ttyUSB*; do [ -e "$p" ] && { port="$p"; break; }; done
+fi
+if [ -n "$port" ] && [ -e "$port" ]; then
+    args+=(
+        --device "$port"
+        --group-add "$(stat -c %g "$port")"
+        # The ESP32-C6 USB port re-enumerates on reset; allow the ACM/USB-serial majors.
+        --device-cgroup-rule 'c 166:* rmw' --device-cgroup-rule 'c 188:* rmw'
+        -e ESPPORT="$port"
+    )
+fi
+
+if [ "${1:-}" = "shell" ]; then
+    shift
+    exec docker run "${args[@]}" "$IDF_IMAGE" bash "$@"
+fi
+exec docker run "${args[@]}" "$IDF_IMAGE" idf.py "$@"

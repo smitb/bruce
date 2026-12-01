@@ -2,7 +2,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-static uint8_t RGB_Data[192][3] ={
+static const uint8_t RGB_Data[RGB_DATA_SIZE][3] = {
     {64, 1, 0}, {63, 2, 0}, {62, 3, 0}, {61, 4, 0}, {60, 5, 0}, {59, 6, 0}, {58, 7, 0}, {57, 8, 0},
     {56, 9, 0}, {55, 10, 0}, {54, 11, 0}, {53, 12, 0}, {52, 13, 0}, {51, 14, 0}, {50, 15, 0}, {49, 16, 0},
     {48, 17, 0}, {47, 18, 0}, {46, 19, 0}, {45, 20, 0}, {44, 21, 0}, {43, 22, 0}, {42, 23, 0}, {41, 24, 0},
@@ -38,8 +38,8 @@ void RGB_Init(void)
 {
     /* LED strip initialization with the GPIO and pixels number*/
     led_strip_config_t strip_config = {
-        .strip_gpio_num = BLINK_GPIO,
-        .max_leds = 1, // at least one LED on board
+        .strip_gpio_num = RGB_LED_GPIO,
+        .max_leds = 1, // one WS2812 on the board
     };
     led_strip_rmt_config_t rmt_config = {
         .resolution_hz = 10 * 1000 * 1000, // 10MHz
@@ -74,27 +74,4 @@ void RGB_Off(void)
 {
     led_strip_set_pixel(led_strip, 0, 0, 0, 0);
     led_strip_refresh(led_strip);
-}
-
-void _RGB_Example(void *arg)
-{
-    static uint8_t i = 0;
-    while(1)
-    {
-        Set_RGB(RGB_Data[i][0]*3,RGB_Data[i][1]*3,RGB_Data[i][2]*3);
-        i++;
-        if(i >= 192) i = 0;
-        vTaskDelay(20 / portTICK_PERIOD_MS);
-    }
-}
-void RGB_Example(void)
-{
-    // RGB - ESP32-C6 is single core, use xTaskCreate
-    xTaskCreate(
-        _RGB_Example, 
-        "RGB Demo",
-        4096, 
-        NULL, 
-        4, 
-        NULL);
 }

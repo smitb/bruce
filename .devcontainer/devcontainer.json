@@ -1,10 +1,11 @@
 {
   "name": "ESP-IDF Development",
   "image": "espressif/idf:v5.3.2",
-  
-  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
-  "workspaceFolder": "/workspace",
-  
+
+  // Same image and mount point as tools/idf, so builds from either are interchangeable.
+  "workspaceMount": "source=${localWorkspaceFolder},target=/project,type=bind,consistency=cached",
+  "workspaceFolder": "/project",
+
   "customizations": {
     "vscode": {
       "extensions": [
@@ -15,7 +16,7 @@
       "settings": {
         "idf.espIdfPath": "/opt/esp/idf",
         "idf.toolsPath": "/opt/esp",
-        "idf.pythonBinPath": "/opt/esp/python_env/idf5.3_py3.12_env/bin/python",
+        "idf.pythonBinPath": "/opt/esp/python_env/idf5.3_py3.10_env/bin/python",
         "idf.adapterTargetName": "esp32c6",
         "idf.port": "/dev/ttyACM0",
         "terminal.integrated.defaultProfile.linux": "bash",
@@ -23,47 +24,33 @@
           "IDF_PATH": "/opt/esp/idf",
           "IDF_TOOLS_PATH": "/opt/esp"
         },
-        "C_Cpp.default.compilerPath": "/opt/esp/tools/riscv32-esp-elf/esp-14.2.0_20241119/riscv32-esp-elf/bin/riscv32-esp-elf-gcc",
+        "C_Cpp.default.compilerPath": "/opt/esp/tools/riscv32-esp-elf/esp-13.2.0_20240530/riscv32-esp-elf/bin/riscv32-esp-elf-gcc",
         "C_Cpp.default.includePath": [
           "${workspaceFolder}/**",
           "/opt/esp/idf/components/**"
         ],
         "files.associations": {
           "*.h": "c",
-          "*.c": "c",
-          "*.cpp": "cpp",
-          "*.hpp": "cpp"
+          "*.c": "c"
         }
       }
     }
   },
-  
+
+  // Serial ports are reached through the /dev bind mount; the board need not be plugged in to start.
   "runArgs": [
-    "--device=/dev/ttyACM0",
     "--privileged",
     "--device-cgroup-rule=c 166:* rmw"
   ],
-  
+
   "containerEnv": {
     "IDF_PATH": "/opt/esp/idf",
     "IDF_TOOLS_PATH": "/opt/esp"
   },
-  
-  "postCreateCommand": "apt-get update && apt-get install -y udev",
-  "postStartCommand": ". /opt/esp/idf/export.sh",
-  
-  "features": {
-    "ghcr.io/devcontainers/features/common-utils:2": {
-      "installZsh": true,
-      "configureZshAsDefaultShell": false,
-      "installOhMyZsh": false
-    }
-  },
-  
+
   "mounts": [
     "source=/dev,target=/dev,type=bind"
   ],
-  
+
   "remoteUser": "root"
 }
-

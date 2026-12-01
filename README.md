@@ -1,231 +1,141 @@
-# ESP32-C6 MJPEG Video Player with Audio and Zigbee Control
+# Ode to Bruce — Zigbee Christmas ornament
 
-Plays synced MJPEG video and WAV audio from flash on an ST7789T LCD with MAX98357A I2S amp, triggered via Zigbee.
+An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG video on a 172x320 ST7789T LCD, audio through a MAX98357A amp) when it's switched ON over Zigbee. Clips are managed from a web page over Wi-Fi; the SD card inside the ornament never has to come out.
 
 ## Features
 
-- **Synced A/V Playback**: Video and audio play together
-- **Zigbee Control**: Trigger playback remotely via Zigbee On/Off commands
-- **RGB LED Effects**: Pulsating WS2812 LED during playback
-- **Media Cache**: Load media from SD card to flash at runtime (avoids SPI bus conflicts)
-- **ST7789T LCD**: 172x320 pixel display with backlight control
-- **MAX98357A Audio**: I2S audio output
-- **SD Card Support**: SPI-mode SD card for media storage
-- **Hardware JPEG Decoding**: Uses ESP_NEW_JPEG
-- **Auto-Off**: Switch turns OFF when playback completes
-
-## How It Works
-
-1. **Startup**: Media files load from SD card to flash cache (if not already cached)
-2. **Zigbee**: Device joins Zigbee network and waits for commands
-3. **ON Command**: Video and audio play with RGB LED cycling
-4. **Playback Complete**: Switch auto-turns OFF, LED turns off
-5. **Ready**: Device waits for next ON command
+- **Several scenes**: random (no immediate repeat) or in order, each at its own frame rate
+- **Synced A/V**: video and audio start on one shared timestamp; late video frames are skipped, so they never drift apart
+- **Zigbee**: appears as an On/Off light "Ode to Bruce" (mWerks); ON plays a scene, OFF stops it, and it switches itself OFF when the scene ends
+- **Upload mode**: a web page at `http://bruce.local` to add clips to the SD-card library and choose which ones the ornament plays
+- **Playback from flash**: the active set is copied into a 6.25 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
+- **RGB LED** colour cycle while playing; screen, backlight and amp are off when idle
 
 ## Hardware
 
-### Components
-- ESP32-C6 dev board (4MB flash)
-- ST7789T LCD panel (172x320 pixels, SPI)
-- MAX98357A I2S amp
-- MicroSD card (FAT32)
-- WS2812 RGB LED
-- Speaker
+- Board: [Waveshare ESP32-C6-LCD-1.47](https://www.amazon.nl/dp/B0FC6JTRYT): ESP32-C6, **8 MB flash**, ST7789T 172x320 LCD, microSD slot, WS2812 LED
+- Amplifier: [MAX98357A I2S 3 W class-D mono breakout](https://www.amazon.nl/dp/B0F21T7Q3P) (with screw terminal and header pins)
+- Speaker: [QUARKZMAN 3 W 8 Ω mini speaker](https://www.amazon.nl/dp/B0DB1TR9XB), 44 x 31 x 15 mm, JST-PH2.0 lead (sold in packs of 4)
+- microSD card (FAT32) — stays in the ornament as the clip library
+- Enclosure: 3D printed, see [Enclosure](#enclosure)
 
-### Pin Configuration
+<img src="docs/images/esp32-c6-lcd-1.47.jpg" alt="Waveshare ESP32-C6-LCD-1.47 board" height="200"> <img src="docs/images/amplifier.jpg" alt="MAX98357A I2S amplifier breakout" height="200"> <img src="docs/images/speaker.jpg" alt="QUARKZMAN 3 W 8 Ω mini speaker with JST-PH2.0 lead" height="200">
 
-| Component | Pin | Function |
+| Component | GPIO | Function |
 |-----------|-----|----------|
-| **LCD (SPI)** | | |
-| LCD | 7 | SCLK |
-| LCD | 6 | MOSI |
-| LCD | 14 | CS |
-| LCD | 15 | DC |
-| LCD | 21 | RST |
-| LCD | 22 | Backlight |
-| **SD Card (SPI)** | | |
-| SD Card | 5 | MISO |
-| SD Card | 4 | CS |
-| **Audio (I2S)** | | |
-| MAX98357A | 19 | BCLK |
-| MAX98357A | 20 | DIN |
-| MAX98357A | 18 | LRC |
-| **RGB LED** | | |
-| WS2812 | 8 | Data |
+| LCD | 7 / 6 / 14 / 15 / 21 / 22 | SCLK / MOSI / CS / DC / RST / backlight |
+| SD card | 5 / 4 (+ LCD SCLK, MOSI) | MISO / CS |
+| MAX98357A | 19 / 20 / 18 | BCLK / DIN / LRC |
+| WS2812 | 8 | data |
+| BOOT button | 9 | hold 3 s: upload mode |
 
-LCD and SD card share SPI2 bus (MOSI, SCLK). The Media Cache loads files to flash to avoid SPI conflicts during playback.
+LCD and SD card share SPI2. The SD card is only used in upload mode (and by the debug console keys `L`/`E`/`A`); playback reads flash only.
 
-## Project Structure
+### Enclosure
 
-```
-.
-├── main/
-│   ├── main.c                 # Main app - Zigbee-triggered playback
-│   ├── CMakeLists.txt         # Build config
-│   ├── idf_component.yml      # Component deps
-│   ├── LCD_Driver/            # ST7789T LCD driver
-│   │   ├── ST7789.c/h         # LCD init and control
-│   │   └── Vernon_ST7789T/    # ST7789T panel driver
-│   ├── MJPEG_Player/          # Video player module
-│   │   ├── MJPEG_Player.c/h   # Video playback from memory
-│   │   └── README.md          # Docs
-│   ├── Audio_Player/          # WAV audio player module
-│   │   ├── Audio_Player.c/h   # Audio playback via I2S
-│   │   └── README.md          # Docs
-│   ├── Media_Cache/           # Flash caching system
-│   │   ├── Media_Cache.c/h    # SD → Flash caching
-│   │   └── README.md          # Docs
-│   ├── SD_Card/               # SD card module
-│   │   └── SD_SPI.c/h         # SPI SD card driver
-│   ├── RGB/                   # RGB LED module
-│   │   └── RGB.c/h            # WS2812 control
-│   └── Zigbee/                # Zigbee HA On/Off Light
-│       ├── Zigbee.c/h         # Zigbee stack integration
-│       └── README.md          # Docs
-├── partitions.csv             # Custom partition table with media partition
-├── CMakeLists.txt             # Project build config
-├── sdkconfig.defaults         # Default ESP-IDF config
-├── EMBED_VIDEO_GUIDE.md       # Alternative: compile-time embedding guide
-└── README.md                  # This file
-```
+Printable STLs are in [`ornament/`](ornament/) (source: the [Onshape model](https://cad.onshape.com/documents/d975b05fcb914f2ddbb4c85d/w/9805346ad56bb09853e6f7c1/e/cb73d2023f97a90c55c3d3b9)):
 
-## Quick Start
+| Part | Size (mm) | |
+|------|-----------|---|
+| `display-side.stl` | 70 x 80 x 34 | front shell with the LCD |
+| `speaker-side.stl` | 70 x 80 x 35 | back shell with the speaker |
+| `cap.stl` | 21 x 7 x 21 | |
+| `clip.stl` | 15 x 10 x 10 | hanger loop; print separately and glue it to one of the shells |
 
-### 1. Prepare Media Files
+## Making clips
 
-Create your video and audio files:
+A clip is one `.clip` file: 172x320 MJPEG video (rotated for the panel), 16 kHz mono audio, frame rate and checksums. Make them on the laptop (Python 3 + ffmpeg):
 
 ```bash
-# Convert video (172x320, 15fps, rotated for display orientation)
-ffmpeg -y -i input.mp4 \
-  -vf "transpose=1,scale=172:320:force_original_aspect_ratio=increase,crop=172:320" \
-  -pix_fmt yuv420p -color_range jpeg -q:v 20 -r 15 \
-  bruce.mjpeg
-
-# Convert audio (mono WAV, any sample rate)
-ffmpeg -i input.mp3 -ac 1 bruce.wav
+# 6 seconds starting at 1:15 of a movie, 15 fps, quality 12 (2 = best ... 31 = smallest)
+tools/encode_clip.py movie.mkv -s 01:15 -t 6 -o clips/yippee.clip
+#   clips/yippee.clip: 90 frames @ 15 fps, 6.00 s, 520 KB (3.6 KB/frame, audio 16000 Hz) = 8.1 % of the flash budget
 ```
 
-### 2. Copy to SD Card
+`--fps` and `-q` trade smoothness and picture quality against flash space; up to ~24 fps plays without dropped frames. The flash holds about 6 MB of clips.
 
-1. Format SD card as FAT32
-2. Copy `bruce.mjpeg` and `bruce.wav` to the root directory
+No clips are included in this repository: make your own from films you own.
 
-### 3. Build and Flash
+## Changing the clips (upload mode)
+
+1. **Enter upload mode**: hold the BOOT button for 3 s (or press `U` on the debug console). The screen shows **UPLOAD MODE** and where to connect. It also enters upload mode by itself when it has no clips.
+2. **Open the page**: `http://bruce.local` on your network. The first time, the ornament has no Wi-Fi settings and starts its own network **Bruce-Upload** (password on its screen): connect to it, open `http://192.168.4.1`, and save your home Wi-Fi under *Wi-Fi settings*.
+3. **Add clips to the library** (stored on the SD card), **tick the ones to play**, press **Write to ornament**, then **Done**. The ornament restarts, rejoins Zigbee (no re-pairing) and plays the new set.
+
+From a terminal, the same API: `tools/ornament info | list | upload FILES... | delete NAMES... | activate NAMES... | done` (Wi-Fi settings are only on the web page).
+
+Without Wi-Fi, over USB: `tools/pack_media.py clips/*.clip` then `tools/upload_media --usb` (writes only the clips; app and Zigbee pairing stay).
+
+## Build and flash
+
+The build runs in Espressif's Docker image (ESP-IDF 5.3.2); the only host requirement is Docker.
 
 ```bash
-# Set up ESP-IDF environment
-. /opt/esp/idf/export.sh
+# One-time (Linux): serial port access, and keep ModemManager off the port
+sudo cp tools/udev/99-esp32.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
 
-# Set target and build
-idf.py set-target esp32c6
-idf.py build
-
-# Flash to device
-idf.py -p /dev/ttyUSB0 flash
-
-# Monitor output
-idf.py -p /dev/ttyUSB0 monitor
+tools/idf build
+tools/idf -p /dev/ttyACM0 flash monitor     # Ctrl+] leaves the monitor
 ```
 
-### 4. First Boot
+The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't connect: hold BOOT, tap RESET, release BOOT, retry. After changing `sdkconfig.defaults`, delete `sdkconfig` (it is generated).
 
-On first boot:
-1. SD card initializes
-2. Media files load from SD to flash cache
-3. Zigbee starts and searches for a network
-4. Device waits for Zigbee commands
+**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
 
-On later boots, cached media is used (faster startup).
+## Zigbee pairing
 
-### 5. Zigbee Pairing
+1. Put the coordinator in pairing mode (Zigbee2MQTT: *Permit join*).
+2. The ornament joins by itself; the LED blinks green 3 times.
+3. It appears as **Ode to Bruce** (manufacturer mWerks). **ON** plays a scene, **OFF** stops it.
 
-To control playback via Zigbee:
+Bluetooth is not used and is disabled to save flash and RAM. Wi-Fi only runs in upload mode, when Zigbee is off.
 
-1. Put your Zigbee coordinator in pairing mode (e.g., Home Assistant → Zigbee → Add Device)
-2. The ESP32-C6 will automatically join the network
-3. LED blinks 3 times (green) when successfully joined
-4. The device appears as "Ode to Bruce" (manufacturer: mWerks)
-5. Send **ON** command to play video+audio with RGB cycling
-6. When playback completes, the switch auto-turns **OFF**
+## Layout
 
-> **Note**: Zigbee and Bluetooth cannot run simultaneously on ESP32-C6 (shared radio). Bluetooth is disabled when Zigbee is enabled.
-
-## Config
-
-Key settings in `main/main.c`:
-
-```c
-// Media file paths on SD card
-#define SD_VIDEO_PATH "/sdcard/bruce.mjpeg"
-#define SD_AUDIO_PATH "/sdcard/bruce.wav"
-
-// Use flash cache (1) or embedded media (0)
-#define USE_FLASH_CACHE 1
 ```
-
-## Module Docs
-
-| Module | Description | Docs |
-|--------|-------------|------|
-| **MJPEG_Player** | Video playback with ESP_NEW_JPEG decoder | [README](main/MJPEG_Player/README.md) |
-| **Audio_Player** | WAV audio via MAX98357A I2S amp | [README](main/Audio_Player/README.md) |
-| **Media_Cache** | Runtime SD→Flash caching | [README](main/Media_Cache/README.md) |
-| **Zigbee** | Zigbee HA On/Off Light for playback control | [README](main/Zigbee/README.md) |
-
-## Dependencies
-
-ESP-IDF components (auto-downloaded via `idf_component.yml`):
-- `espressif/esp_new_jpeg`: Hardware JPEG decoder
-- `espressif/led_strip`: WS2812 RGB LED driver
-- `espressif/esp-zigbee-lib`: Zigbee stack for ESP32-C6
-- `espressif/esp-zboss-lib`: ZBOSS Zigbee stack
-- `esp_lcd`: LCD panel interface
-- `esp_vfs_fat`: FAT filesystem support
-- `sdmmc_cmd`: SD card commands
-- `driver`: I2S audio driver
+main/
+  main.c              events, clip selection, debug console, BOOT button
+  MJPEG_Player/       video: decode from flash, double-buffered, timed     (README)
+  Audio_Player/       audio: I2S with timed start, volume                  (README)
+  Media_Store/        active clips in the 'media' flash partition (+ clip_format.h)
+  Clip_Library/       .clip files on the SD card, copy into Media_Store
+  Upload_Mode/        Wi-Fi, web page (index.html), JSON API, status screen
+  Zigbee/             On/Off light endpoint                                 (README)
+  LCD_Driver/ SD_Card/ RGB/
+tools/                idf (Docker wrapper), encode_clip.py, pack_media.py, upload_media,
+                      ornament (API client), devlog.py, clipfmt.py (formats),
+                      gen_font.py (regenerates the LCD font; needs Pillow)
+partitions.csv        app 1.56 MB | Zigbee | media 6.25 MB (8 MB flash)
+```
 
 ## Troubleshooting
 
-### Media Not Playing
-- Check SD card is FAT32 with `bruce.mjpeg` and `bruce.wav` in root
-- Check serial output for cache loading errors
-- Run `idf.py fullclean && idf.py build` after partition table changes
+- **Plays nothing, red LED blinks on ON**: no clips in flash; enter upload mode and write a set.
+- **"No SD card" in upload mode**: card missing or not FAT32. The firmware never formats a card.
+- **Can't find bruce.local**: use the IP shown on the screen; some networks block mDNS.
+- **Zigbee won't pair**: permit join on the coordinator; `tools/idf -p /dev/ttyACM0 erase-flash` resets pairing (and the clips in flash).
+- **No sound**: check MAX98357A wiring (BCLK 19, DIN 20, LRC 18) and that its SD pin is high or floating.
 
-### Zigbee Issues
-- Ensure coordinator is in pairing mode
-- Try `idf.py erase-flash` to reset Zigbee settings
-- Check that LED blinks 3x green when joined
+## Known limitations / TODO
 
-### No Audio
-- Verify MAX98357A wiring (BCLK=GPIO19, DIN=GPIO20, LRC=GPIO18)
-- SD pin on MAX98357A should be HIGH (3.3V) or floating
-- WAV file must be mono (stereo not supported)
-
-### Display Issues
-- Verify LCD SPI connections
-- Check backlight pin (GPIO22)
-- ST7789 uses 34-pixel X offset (configured in driver)
-
-### SD Card Issues
-- Add 10kΩ pull-up resistors on SPI lines
-- Try a different SD card (some cards don't work)
-- Check power supply
-
-## Performance
-
-- **Video FPS**: ~25 FPS (ESP32-C6 with hardware JPEG decoder)
-- **Audio**: 16kHz/44.1kHz mono (configurable via WAV file)
-- **Cache Load Time**: ~10-20 seconds for typical media
-- **Flash Wear**: Minimal (only writes when content changes)
+- **Zigbee2MQTT controls**: not implemented yet. Upload mode, random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported.
+- **Identify** cluster is present but gives no visible response.
+- **Zigbee factory reset** only by erasing the flash, which also wipes the clips. `zigbee_factory_reset()` exists, but no button or console key calls it.
+- **Volume** is not saved; it is back to 100 % after a reboot (the play mode is saved).
+- **Clip names**: the device library accepts up to 40 characters of letters, digits, space and `-_.`. `pack_media.py` accepts any name under 48 bytes and doesn't check for duplicates, so a clip written over USB can have a name that console `E` (export to SD) rejects.
+- **Duration** shown by the laptop tools is the longer of video and audio; the device shows the video length.
+- **Debug console in upload mode**: only `U`/`N` and logs are meaningful there; `p`/`s`/`L`/`E`/`A` aren't handled, and `p` may crash because Zigbee isn't running.
+- **Long Wi-Fi names** are clipped on the upload-mode screen.
+- **`tools/devlog.py`** defaults to `/dev/ttyACM0` and ignores `ESPPORT`; pass `-p` for another port.
 
 ## License
 
-Provided as-is for educational and development purposes.
+MIT, see [LICENSE](LICENSE). Clips are not included.
 
-## Acknowledgments
+Third-party code and data in this repository:
 
-- ESP-IDF framework by Espressif
-- ESP_NEW_JPEG component
-- ESP-Zigbee-SDK
-- MAX98357A I2S amplifier support
+- `main/LCD_Driver/Vernon_ST7789T/`: derived from Espressif's esp_lcd ST7789 driver, Apache-2.0 (see the SPDX headers), modified for the ST7789T panel.
+- `main/LCD_Driver/ST7789.c/.h`, `main/RGB/`: based on the Waveshare ESP32-C6-LCD-1.47 demo code.
+- `main/Zigbee/`: based on Espressif's [ESP-Zigbee-SDK HA_on_off_light example](https://github.com/espressif/esp-zigbee-sdk/tree/main/examples/esp_zigbee_HA_sample/HA_on_off_light).
+- `main/LCD_Driver/font8x16.h`: bitmap generated from DejaVu Sans Mono. DejaVu fonts are based on Bitstream Vera; Bitstream Vera is a trademark of Bitstream, Inc. See the [DejaVu license](https://dejavu-fonts.github.io/License.html).

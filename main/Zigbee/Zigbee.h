@@ -3,7 +3,8 @@
  * @brief Zigbee HA On/Off Light module for ESP32-C6
  * 
  * This module implements a Zigbee Home Automation On/Off Light device
- * that controls the onboard RGB LED and triggers video playback.
+ * ("Ode to Bruce", mWerks). It reports On/Off commands and network events to
+ * the application through callbacks; it does not touch the players or the LED.
  * 
  * Based on ESP-Zigbee-SDK HA_on_off_light example:
  * https://github.com/espressif/esp-zigbee-sdk/tree/main/examples/esp_zigbee_HA_sample/HA_on_off_light
@@ -30,6 +31,15 @@ extern "C" {
  */
 typedef void (*zigbee_on_off_callback_t)(bool on);
 
+/** Network events for user feedback (e.g. LED blinks). */
+typedef enum {
+    ZIGBEE_STATUS_JOINED,     // joined a network after steering
+    ZIGBEE_STATUS_REJOINED,   // rebooted and resumed an existing network
+    ZIGBEE_STATUS_LEFT,       // left the network
+} zigbee_status_t;
+
+typedef void (*zigbee_status_callback_t)(zigbee_status_t status);
+
 /**
  * @brief Initialize the Zigbee stack
  * 
@@ -45,7 +55,7 @@ esp_err_t zigbee_init(void);
  * 
  * Starts the Zigbee main task which handles:
  * - Network steering (joining a network)
- * - On/Off attribute callbacks (LED control)
+ * - On/Off attribute changes (forwarded to the on/off callback)
  * - Zigbee stack events
  * 
  * @return ESP_OK on success, error code otherwise
@@ -85,11 +95,17 @@ void zigbee_factory_reset(void);
 void zigbee_register_on_off_callback(zigbee_on_off_callback_t callback);
 
 /**
- * @brief Set the light state and report to Zigbee coordinator
- * 
- * Use this to turn the switch OFF after video playback completes.
- * Updates both local state and reports to the Zigbee network.
- * 
+ * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
+ */
+void zigbee_register_status_callback(zigbee_status_callback_t callback);
+
+/**
+ * @brief Set the switch state and report it to the coordinator.
+ *
+ * Safe to call from any application task (takes the Zigbee stack lock).
+ * Used to report ON when playback starts from the console, and OFF when
+ * playback ends, is stopped or fails.
+ *
  * @param on true for ON, false for OFF
  */
 void zigbee_set_on_off(bool on);

@@ -2,6 +2,8 @@
  * SPDX-FileCopyrightText: 2021-2022 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for this project (ST7789T variant of the esp_lcd ST7789 driver).
  */
 #pragma once
 

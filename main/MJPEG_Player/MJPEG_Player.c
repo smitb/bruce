@@ -1,603 +1,308 @@
 #include "MJPEG_Player.h"
+#include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "esp_log.h"
-#include "esp_heap_caps.h"
-#include "esp_lcd_panel_ops.h"
-#include "esp_jpeg_dec.h"
+#include "esp_attr.h"
 #include "esp_jpeg_common.h"
+#include "esp_jpeg_dec.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 
 static const char *TAG = "MJPEG_PLAYER";
 
-// Performance statistics structure
+#define NUM_FRAME_BUFFERS   2
+#define TRANSFER_TIMEOUT_MS 500
+
 typedef struct {
-    uint32_t frame_count;
-    int64_t total_file_read_us;
-    int64_t total_header_parse_us;
-    int64_t total_decode_us;
-    int64_t total_display_us;
-    int64_t total_frame_us;
-    int64_t total_buffer_copy_us;  // Time spent in nested loops copying data
-    int64_t min_file_read_us;
-    int64_t max_file_read_us;
-    int64_t min_header_parse_us;
-    int64_t max_header_parse_us;
-    int64_t min_decode_us;
-    int64_t max_decode_us;
-    int64_t min_display_us;
-    int64_t max_display_us;
-    int64_t min_frame_us;
-    int64_t max_frame_us;
-    int64_t min_buffer_copy_us;
-    int64_t max_buffer_copy_us;
-    uint32_t total_bytes_copied;  // Total bytes copied in buffer operations
-} perf_stats_t;
+    const uint8_t *data;
+    size_t size;
+    uint32_t fps;
+    int64_t start_us;
+} play_args_t;
 
-static perf_stats_t perf_stats = {0};
+static atomic_bool s_playing;
+static atomic_bool s_stop;
+// Given once per finished LCD color transfer (from the SPI ISR).
+static SemaphoreHandle_t s_transfer_done;
 
-/**
- * @brief Print performance statistics and reset for next playback
- */
-static void print_and_reset_stats(void) {
-    if (perf_stats.frame_count > 0) {
-        ESP_LOGI(TAG, "========================================");
-        ESP_LOGI(TAG, "MJPEG Player Performance Statistics");
-        ESP_LOGI(TAG, "========================================");
-        ESP_LOGI(TAG, "Total frames processed: %lu", perf_stats.frame_count);
-        ESP_LOGI(TAG, "");
-        ESP_LOGI(TAG, "File Read (per frame):");
-        ESP_LOGI(TAG, "  Average: %.2f ms (%.2f us)", 
-                 (float)perf_stats.total_file_read_us / perf_stats.frame_count / 1000.0f,
-                 (float)perf_stats.total_file_read_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "  Min:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.min_file_read_us / 1000.0f, (float)perf_stats.min_file_read_us);
-        ESP_LOGI(TAG, "  Max:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.max_file_read_us / 1000.0f, (float)perf_stats.max_file_read_us);
-        ESP_LOGI(TAG, "");
-        ESP_LOGI(TAG, "Header Parse (per frame):");
-        ESP_LOGI(TAG, "  Average: %.2f ms (%.2f us)", 
-                 (float)perf_stats.total_header_parse_us / perf_stats.frame_count / 1000.0f,
-                 (float)perf_stats.total_header_parse_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "  Min:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.min_header_parse_us / 1000.0f, (float)perf_stats.min_header_parse_us);
-        ESP_LOGI(TAG, "  Max:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.max_header_parse_us / 1000.0f, (float)perf_stats.max_header_parse_us);
-        ESP_LOGI(TAG, "");
-        ESP_LOGI(TAG, "JPEG Decode (per frame):");
-        ESP_LOGI(TAG, "  Average: %.2f ms (%.2f us)", 
-                 (float)perf_stats.total_decode_us / perf_stats.frame_count / 1000.0f,
-                 (float)perf_stats.total_decode_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "  Min:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.min_decode_us / 1000.0f, (float)perf_stats.min_decode_us);
-        ESP_LOGI(TAG, "  Max:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.max_decode_us / 1000.0f, (float)perf_stats.max_decode_us);
-        ESP_LOGI(TAG, "");
-        ESP_LOGI(TAG, "Display Update (per frame):");
-        ESP_LOGI(TAG, "  Average: %.2f ms (%.2f us)", 
-                 (float)perf_stats.total_display_us / perf_stats.frame_count / 1000.0f,
-                 (float)perf_stats.total_display_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "  Min:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.min_display_us / 1000.0f, (float)perf_stats.min_display_us);
-        ESP_LOGI(TAG, "  Max:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.max_display_us / 1000.0f, (float)perf_stats.max_display_us);
-        ESP_LOGI(TAG, "");
-        ESP_LOGI(TAG, "Buffer Copy (nested loops, per frame):");
-        ESP_LOGI(TAG, "  Average: %.2f ms (%.2f us)", 
-                 (float)perf_stats.total_buffer_copy_us / perf_stats.frame_count / 1000.0f,
-                 (float)perf_stats.total_buffer_copy_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "  Min:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.min_buffer_copy_us / 1000.0f, (float)perf_stats.min_buffer_copy_us);
-        ESP_LOGI(TAG, "  Max:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.max_buffer_copy_us / 1000.0f, (float)perf_stats.max_buffer_copy_us);
-        ESP_LOGI(TAG, "  Total bytes copied: %lu (%.2f KB)", 
-                 perf_stats.total_bytes_copied, (float)perf_stats.total_bytes_copied / 1024.0f);
-        ESP_LOGI(TAG, "  Average bytes/frame: %.2f (%.2f KB)", 
-                 (float)perf_stats.total_bytes_copied / perf_stats.frame_count,
-                 (float)perf_stats.total_bytes_copied / perf_stats.frame_count / 1024.0f);
-        ESP_LOGI(TAG, "");
-        ESP_LOGI(TAG, "Total Frame Processing (per frame):");
-        ESP_LOGI(TAG, "  Average: %.2f ms (%.2f us)", 
-                 (float)perf_stats.total_frame_us / perf_stats.frame_count / 1000.0f,
-                 (float)perf_stats.total_frame_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "  Min:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.min_frame_us / 1000.0f, (float)perf_stats.min_frame_us);
-        ESP_LOGI(TAG, "  Max:     %.2f ms (%.2f us)", 
-                 (float)perf_stats.max_frame_us / 1000.0f, (float)perf_stats.max_frame_us);
-        ESP_LOGI(TAG, "");
-        float avg_fps = 1000000.0f / ((float)perf_stats.total_frame_us / perf_stats.frame_count);
-        ESP_LOGI(TAG, "Average FPS: %.2f", avg_fps);
-        ESP_LOGI(TAG, "========================================");
-    }
-    
-    // Reset statistics for next playback
-    memset(&perf_stats, 0, sizeof(perf_stats_t));
+static bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_io_handle_t io,
+                                          esp_lcd_panel_io_event_data_t *edata, void *user_ctx)
+{
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(s_transfer_done, &woken);
+    return woken == pdTRUE;
 }
 
-// MJPEG frame markers
-#define JPEG_SOI_MARKER  0xFFD8  // Start of Image
-#define JPEG_EOI_MARKER  0xFFD9  // End of Image
-
-// Playback context - only memory-based playback (embedded in flash)
-typedef struct {
-    const uint8_t *memory_data; // Pointer to MJPEG data in flash
-    size_t memory_size;         // Size of memory data
-} playback_context_t;
-
-// Frame buffer for decoded JPEG
-static uint8_t *frame_buffer = NULL;
-static bool is_playing = false;
-static TaskHandle_t player_task_handle = NULL;
-static jpeg_dec_handle_t jpeg_dec_handle = NULL;
-
+static inline bool is_rst_marker(uint8_t m)
+{
+    return m >= 0xD0 && m <= 0xD7;
+}
 
 /**
- * @brief Player task that reads and displays MJPEG frames
+ * Walk one JPEG starting at SOI offset @p soi. On success, sets @p len to the
+ * number of bytes up to and including EOI. Segments are skipped by their
+ * length fields and the entropy-coded data by scanning for the next real
+ * marker, so 0xFFD8/0xFFD9 byte pairs inside table data can't confuse it.
  */
-static void mjpeg_player_task(void *pvParameters) {
-    playback_context_t *ctx = (playback_context_t *)pvParameters;
-    const uint8_t *memory_data = ctx->memory_data;
-    size_t memory_size = ctx->memory_size;
-    
-    uint8_t *jpeg_buffer = NULL;
-    size_t jpeg_buffer_size = 128 * 1024;  // 128KB buffer
-    
-    ESP_LOGI(TAG, "Starting MJPEG player task from memory (size: %zu bytes)", memory_size);
-    
-    // Turn on screen backlight
-    BK_Light(100);  // Full brightness
-    
-    // Allocate JPEG input buffer - larger buffer means fewer file reads
-    jpeg_buffer = (uint8_t *)heap_caps_malloc(jpeg_buffer_size, MALLOC_CAP_DMA);
-    if (jpeg_buffer == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate JPEG buffer");
-        is_playing = false;
-        vTaskDelete(NULL);
-        return;
-    }
-    
-    // Frame buffer will be allocated dynamically based on image size
-    size_t frame_buf_size = 0;
-    frame_buffer = NULL;
-    
-    // Initialize JPEG decoder with RGB565 output format
-    jpeg_dec_config_t dec_cfg = DEFAULT_JPEG_DEC_CONFIG();
-    dec_cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;  // Little endian RGB565 (colors correct)
-    dec_cfg.rotate = JPEG_ROTATE_0D;
-    dec_cfg.block_enable = false;
-    
-    jpeg_error_t ret = jpeg_dec_open(&dec_cfg, &jpeg_dec_handle);
-    if (ret != JPEG_ERR_OK) {
-        ESP_LOGE(TAG, "Failed to open JPEG decoder: error code %d", ret);
-        free(jpeg_buffer);
-        is_playing = false;
-        vTaskDelete(NULL);
-        return;
-    }
-    
-    // Single playback - no looping (looping is handled by main.c)
-    size_t memory_pos = 0;  // Current position in memory buffer
-    
-    ESP_LOGI(TAG, "Playing MJPEG from memory (size: %zu bytes)", memory_size);
-    
-    // Reset performance statistics for this playback session
-    memset(&perf_stats, 0, sizeof(perf_stats_t));
-    
-    // Buffer management: we maintain a sliding window
-    size_t buffer_pos = 0;  // Current amount of valid data in buffer
-    
-    // Read and display frames - use decoder's consumed bytes for frame detection!
-    // MJPEG files start with a JPEG frame immediately, no need to search for markers
-    uint32_t current_frame = 0;
-    
-    while (is_playing) {
-            int64_t frame_start_us = esp_timer_get_time();
-            int64_t buffer_copy_time_us = 0;
-            
-            // Fill buffer with data from memory (flash)
-            int64_t file_read_start_us = esp_timer_get_time();
-            size_t available_bytes = buffer_pos;
-            
-            // Memory-based playback: copy directly from memory buffer
-            // Only copy when buffer is less than 75% full
-            // This prevents unnecessary copying and tight loops
-            if (memory_pos < memory_size && buffer_pos < (jpeg_buffer_size * 3 / 4)) {
-                size_t free_space = jpeg_buffer_size - buffer_pos;
-                size_t remaining = memory_size - memory_pos;
-                // Copy in 16KB chunks max to prevent blocking watchdog
-                size_t max_copy = 16 * 1024;
-                size_t to_copy = (free_space < remaining) ? free_space : remaining;
-                if (to_copy > max_copy) {
-                    to_copy = max_copy;
+static bool parse_jpeg(const uint8_t *d, size_t n, size_t soi, size_t *len)
+{
+    size_t p = soi + 2;
+    while (p + 1 < n) {
+        if (d[p] != 0xFF) {
+            return false;
+        }
+        uint8_t m = d[p + 1];
+        if (m == 0xFF) {            // fill byte
+            p++;
+            continue;
+        }
+        if (m == 0xD9) {            // EOI
+            *len = p + 2 - soi;
+            return true;
+        }
+        if (m == 0x01 || is_rst_marker(m)) {   // markers without a length
+            p += 2;
+            continue;
+        }
+        if (p + 3 >= n) {
+            return false;
+        }
+        p += 2 + (((size_t)d[p + 2] << 8) | d[p + 3]);
+        if (m == 0xDA) {            // SOS: skip entropy-coded data
+            while (p + 1 < n) {
+                const uint8_t *ff = memchr(d + p, 0xFF, n - p - 1);
+                if (ff == NULL) {
+                    return false;
                 }
-                
-                if (to_copy > 0) {
-                    memcpy(jpeg_buffer + buffer_pos, memory_data + memory_pos, to_copy);
-                    buffer_pos += to_copy;
-                    memory_pos += to_copy;
-                    available_bytes = buffer_pos;
-                    
-                    // Yield after memory copy to prevent watchdog timeout
-                    vTaskDelay(1);  // Yield to IDLE task
+                p = ff - d;
+                uint8_t next = d[p + 1];
+                if (next != 0x00 && !is_rst_marker(next)) {
+                    break;          // a real marker (normally EOI)
                 }
+                p += 2;
             }
-            
-            int64_t file_read_time_us = esp_timer_get_time() - file_read_start_us;
-            
-            // Update file read statistics
-            perf_stats.total_file_read_us += file_read_time_us;
-            if (perf_stats.frame_count == 0 || file_read_time_us < perf_stats.min_file_read_us) {
-                perf_stats.min_file_read_us = file_read_time_us;
-            }
-            if (file_read_time_us > perf_stats.max_file_read_us) {
-                perf_stats.max_file_read_us = file_read_time_us;
-            }
-            
-            // NOTE: Removed pre-decode sync wait - it caused infinite loops when audio reset sync
-            // The frame timing at the end of the loop handles pacing adequately
-            
-            if (available_bytes < 4) {
-                // Not enough data for a JPEG header - try to get more data from memory
-                if (memory_pos < memory_size && buffer_pos < jpeg_buffer_size) {
-                    size_t remaining = memory_size - memory_pos;
-                    size_t free_space = jpeg_buffer_size - buffer_pos;
-                    size_t to_copy = (free_space < remaining) ? free_space : remaining;
-                    if (to_copy > 0) {
-                        memcpy(jpeg_buffer + buffer_pos, memory_data + memory_pos, to_copy);
-                        buffer_pos += to_copy;
-                        memory_pos += to_copy;
-                        available_bytes = buffer_pos;
-                        // Try again with new data
-                        continue;
-                    }
-                }
-                
-                // Only break if we've exhausted memory AND buffer is empty AND we've tried to decode
-                // This ensures we don't exit prematurely when there's still valid data in the buffer
-                if (memory_pos >= memory_size && buffer_pos == 0) {
-                    // No more data available - end of video
-                    ESP_LOGI(TAG, "End of video: insufficient data for next frame (memory_pos=%zu/%zu, buffer_pos=%zu, frame=%lu)", 
-                             memory_pos, memory_size, buffer_pos, current_frame);
-                    break;
-                }
-                
-                // If we have some data but not enough for a header, and memory is exhausted,
-                // this might be trailing data - try to process it or skip it
-                if (memory_pos >= memory_size && buffer_pos > 0 && buffer_pos < 4) {
-                    // Less than 4 bytes remaining - likely trailing data, skip it
-                    ESP_LOGD(TAG, "Skipping trailing data: %zu bytes", buffer_pos);
-                    buffer_pos = 0;
-                    break;
-                }
-                
-                buffer_pos = available_bytes;
-                // Yield to prevent watchdog timeout when waiting for more data
-                vTaskDelay(1);
-                continue;
-            }
-            
-            // Decode JPEG frame using ESP_NEW_JPEG
-            // Pass ENTIRE buffer to decoder - it will consume exactly one frame!
-            jpeg_error_t decode_ret = JPEG_ERR_OK;
-            
-            // Setup I/O structure for decoder - pass entire available buffer
-            jpeg_dec_io_t jpeg_io = {
-                .inbuf = jpeg_buffer,
-                .inbuf_len = available_bytes,  // Pass entire buffer, not just one frame!
-                .inbuf_remain = 0,
-                .outbuf = frame_buffer,
-                .out_size = frame_buf_size,
-            };
-            
-            // Parse JPEG header to get image dimensions
-            int64_t header_parse_start_us = esp_timer_get_time();
-            jpeg_dec_header_info_t jpeg_header;
-            decode_ret = jpeg_dec_parse_header(jpeg_dec_handle, &jpeg_io, &jpeg_header);
-            int64_t header_parse_time_us = esp_timer_get_time() - header_parse_start_us;
-            
-            if (decode_ret != JPEG_ERR_OK) {
-                ESP_LOGW(TAG, "Failed to parse JPEG header: error code %d (available_bytes=%zu, memory_pos=%zu/%zu)", 
-                         decode_ret, available_bytes, memory_pos, memory_size);
-                
-                // If we've exhausted memory and decode fails with minimal data, we're at the end
-                if (memory_pos >= memory_size && available_bytes < 4) {
-                    ESP_LOGI(TAG, "End of video: decode failed and no more data available (frame=%lu)", current_frame);
-                    break;
-                }
-                
-                // Skip a byte and try again (might be garbage data or end marker)
-                if (available_bytes > 1) {
-                    int64_t copy_start_us = esp_timer_get_time();
-                    memmove(jpeg_buffer, jpeg_buffer + 1, available_bytes - 1);
-                    buffer_copy_time_us += (esp_timer_get_time() - copy_start_us);
-                    buffer_pos = available_bytes - 1;
-                } else {
-                    buffer_pos = 0;
-                    // If buffer is empty and we can't get more data, we're done
-                    if (memory_pos >= memory_size) {
-                        ESP_LOGI(TAG, "End of video: no more data after decode failure (frame=%lu)", current_frame);
-                        break;
-                    }
-                }
-                // Yield to prevent watchdog timeout when skipping garbage data
-                vTaskDelay(1);
-                continue;
-            }
-            
-            // Update header parse statistics
-            perf_stats.total_header_parse_us += header_parse_time_us;
-            if (perf_stats.frame_count == 0 || header_parse_time_us < perf_stats.min_header_parse_us) {
-                perf_stats.min_header_parse_us = header_parse_time_us;
-            }
-            if (header_parse_time_us > perf_stats.max_header_parse_us) {
-                perf_stats.max_header_parse_us = header_parse_time_us;
-            }
-            
-            // Get required output buffer size (may change after header parse)
-            int outbuf_len = 0;
-            jpeg_dec_get_outbuf_len(jpeg_dec_handle, &outbuf_len);
-            
-            // Allocate or reallocate frame buffer if needed (size may vary between frames)
-            if (frame_buffer == NULL || outbuf_len > frame_buf_size) {
-                if (frame_buffer != NULL) {
-                    jpeg_free_align(frame_buffer);
-                }
-                frame_buf_size = outbuf_len;
-                frame_buffer = (uint8_t *)jpeg_calloc_align(frame_buf_size, 16);
-                if (frame_buffer == NULL) {
-                    ESP_LOGE(TAG, "Failed to allocate frame buffer: %d bytes", outbuf_len);
-                    vTaskDelay(1);  // Yield before continue
-                    continue;
-                }
-            }
-            
-            // Update I/O structure with correct output buffer
-            jpeg_io.outbuf = frame_buffer;
-            jpeg_io.out_size = outbuf_len;
-            jpeg_io.inbuf_len = available_bytes;  // Still pass entire buffer
-            
-            // Decode JPEG frame
-            int64_t decode_start_us = esp_timer_get_time();
-            decode_ret = jpeg_dec_process(jpeg_dec_handle, &jpeg_io);
-            int64_t decode_time_us = esp_timer_get_time() - decode_start_us;
-            
-            // Update decode statistics
-            perf_stats.total_decode_us += decode_time_us;
-            if (perf_stats.frame_count == 0 || decode_time_us < perf_stats.min_decode_us) {
-                perf_stats.min_decode_us = decode_time_us;
-            }
-            if (decode_time_us > perf_stats.max_decode_us) {
-                perf_stats.max_decode_us = decode_time_us;
-            }
-            
-            // KEY INSIGHT: Decoder tells us exactly how many bytes it consumed!
-            // inbuf_remain = bytes NOT consumed (remaining after this frame)
-            // bytes_consumed = total bytes - remaining bytes
-            size_t bytes_consumed = available_bytes - jpeg_io.inbuf_remain;
-            
-            // Update buffer copy statistics (for memmove operations)
-            perf_stats.total_buffer_copy_us += buffer_copy_time_us;
-            perf_stats.total_bytes_copied += bytes_consumed;
-            if (perf_stats.frame_count == 0 || buffer_copy_time_us < perf_stats.min_buffer_copy_us) {
-                perf_stats.min_buffer_copy_us = buffer_copy_time_us;
-            }
-            if (buffer_copy_time_us > perf_stats.max_buffer_copy_us) {
-                perf_stats.max_buffer_copy_us = buffer_copy_time_us;
-            }
-            
-            // Move remaining data (after consumed bytes) to start of buffer for next frame
-            if (jpeg_io.inbuf_remain > 0) {
-                int64_t copy_start_us = esp_timer_get_time();
-                memmove(jpeg_buffer, jpeg_buffer + bytes_consumed, jpeg_io.inbuf_remain);
-                buffer_copy_time_us += (esp_timer_get_time() - copy_start_us);
-                buffer_pos = jpeg_io.inbuf_remain;
-            } else {
-                buffer_pos = 0;
-            }
-            
-            if (decode_ret == JPEG_ERR_OK && jpeg_header.width > 0 && jpeg_header.height > 0) {
-                int img_width = jpeg_header.width;
-                int img_height = jpeg_header.height;
-                
-                // Video should be pre-transposed to 172x320, so no transpose needed
-                // LCD driver expects: x_end and y_end are EXCLUSIVE (one past the last pixel)
-                // The panel needs an offset because it's 240 pixels wide, but only 172 are visible
-                int x_start = Offset_X;  // Offset centers 172-pixel area on 240-pixel controller
-                int y_start = Offset_Y;
-                int x_end = x_start + img_width;   // Exclusive end: x_start + 172
-                int y_end = y_start + img_height;   // Exclusive end: y_start + 320
-                
-                // Display frame
-                int64_t display_start_us = esp_timer_get_time();
-                esp_lcd_panel_draw_bitmap(panel_handle, x_start, y_start, x_end, y_end, frame_buffer);
-                int64_t display_time_us = esp_timer_get_time() - display_start_us;
-                
-                // Update display statistics
-                perf_stats.total_display_us += display_time_us;
-                if (perf_stats.frame_count == 0 || display_time_us < perf_stats.min_display_us) {
-                    perf_stats.min_display_us = display_time_us;
-                }
-                if (display_time_us > perf_stats.max_display_us) {
-                    perf_stats.max_display_us = display_time_us;
-                }
-            } else {
-                ESP_LOGW(TAG, "JPEG decode failed: error code %d", decode_ret);
-                // On decode failure, still use bytes_consumed to advance buffer
-                // This prevents getting stuck on a bad frame
-                if (bytes_consumed > 0 && bytes_consumed < available_bytes) {
-                    int64_t copy_start_us = esp_timer_get_time();
-                    memmove(jpeg_buffer, jpeg_buffer + bytes_consumed, available_bytes - bytes_consumed);
-                    buffer_copy_time_us += (esp_timer_get_time() - copy_start_us);
-                    buffer_pos = available_bytes - bytes_consumed;
-                } else {
-                    // If bytes_consumed is invalid, skip a byte and try again
-                    if (available_bytes > 1) {
-                        int64_t copy_start_us = esp_timer_get_time();
-                        memmove(jpeg_buffer, jpeg_buffer + 1, available_bytes - 1);
-                        buffer_copy_time_us += (esp_timer_get_time() - copy_start_us);
-                        buffer_pos = available_bytes - 1;
-                    } else {
-                        buffer_pos = 0;
-                    }
-                }
-                // Yield to prevent watchdog timeout on decode failure
-                vTaskDelay(1);
-                continue;
-            }
-            
-            // Calculate total frame time
-            int64_t frame_time_us = esp_timer_get_time() - frame_start_us;
-            perf_stats.total_frame_us += frame_time_us;
-            if (perf_stats.frame_count == 0 || frame_time_us < perf_stats.min_frame_us) {
-                perf_stats.min_frame_us = frame_time_us;
-            }
-            if (frame_time_us > perf_stats.max_frame_us) {
-                perf_stats.max_frame_us = frame_time_us;
-            }
-            
-            perf_stats.frame_count++;
-            current_frame++;
-            
-            // Check if we've exhausted all data after processing this frame
-            // Only break if memory is exhausted AND buffer is empty (no more frames possible)
-            // This ensures we process all frames, including the last one
-            // IMPORTANT: Check this BEFORE sync wait to prevent hanging
-            if (memory_pos >= memory_size && buffer_pos == 0) {
-                ESP_LOGI(TAG, "End of video: all data processed (memory_pos=%zu/%zu, frame=%lu)", 
-                         memory_pos, memory_size, current_frame);
-                break;  // Exit inner loop immediately - don't wait for sync
-            }
-            
-            // Simple per-frame rate limiting for 12 FPS
-            // Skip waiting if at end of data to prevent hanging
-            if (memory_pos >= memory_size && buffer_pos == 0) {
-                break;  // At end, exit immediately
-            }
-            
-            // Calculate how long to wait based on how long this frame took
-            // Target: 83.33ms per frame (12 FPS)
-            // frame_time_us already measured how long processing took
-            const int64_t target_frame_us = 83333;  // 12 FPS = 83.33ms
-            int64_t wait_time_us = target_frame_us - frame_time_us;
-            
-        if (wait_time_us > 1000) {
-            // Frame processed faster than target - wait the difference
-            vTaskDelay(pdMS_TO_TICKS(wait_time_us / 1000));
-        } else {
-            // Frame took longer than target - just yield to prevent watchdog
-            vTaskDelay(1);
         }
     }
-    
-    // Playback ended - we've processed all frames or hit end of data
-    ESP_LOGI(TAG, "Video playback ended: processed %lu frames, memory_pos=%zu/%zu, buffer_pos=%zu", 
-             current_frame, memory_pos, memory_size, buffer_pos);
-    
-    // Yield to IDLE task to prevent watchdog timeout
-    vTaskDelay(1);
-    
-    // Print performance statistics for this playback
-    print_and_reset_stats();
-    
-    // Turn off screen after playback
-    BK_Light(0);  // Turn off backlight
-    ESP_LOGI(TAG, "Screen turned off");
-    
-    // Cleanup - Free playback context
-    if (ctx) {
-        free(ctx);
+    return false;
+}
+
+/**
+ * Find the next complete JPEG frame at or after @p pos. Skips garbage and
+ * corrupt frames. Returns false at the end of the stream.
+ */
+static bool next_frame(const uint8_t *d, size_t n, size_t pos, size_t *start, size_t *len)
+{
+    while (pos + 1 < n) {
+        const uint8_t *ff = memchr(d + pos, 0xFF, n - pos - 1);
+        if (ff == NULL) {
+            return false;
+        }
+        pos = ff - d;
+        if (d[pos + 1] == 0xD8 && parse_jpeg(d, n, pos, len)) {
+            *start = pos;
+            return true;
+        }
+        pos++;
     }
-    if (jpeg_buffer) {
-        free(jpeg_buffer);
+    return false;
+}
+
+static void player_task(void *arg)
+{
+    play_args_t a = *(play_args_t *)arg;
+    free(arg);
+
+    uint8_t *fb[NUM_FRAME_BUFFERS] = {0};
+    bool in_flight[NUM_FRAME_BUFFERS] = {0};
+    size_t fb_size = 0;
+    jpeg_dec_handle_t dec = NULL;
+    bool backlight_on = false;
+
+    uint32_t frame_idx = 0, shown = 0, dropped = 0, bad = 0;
+    int64_t decode_total_us = 0, decode_max_us = 0;
+
+    esp_lcd_panel_disp_sleep(panel_handle, false);
+
+    jpeg_dec_config_t cfg = DEFAULT_JPEG_DEC_CONFIG();
+    cfg.output_type = JPEG_PIXEL_FORMAT_RGB565_LE;  // panel RAMCTRL is set to little endian
+    cfg.rotate = JPEG_ROTATE_0D;                    // clips are pre-rotated by ffmpeg
+    if (jpeg_dec_open(&cfg, &dec) != JPEG_ERR_OK) {
+        ESP_LOGE(TAG, "Failed to open JPEG decoder");
+        goto done;
     }
-    if (frame_buffer) {
-        jpeg_free_align(frame_buffer);
-        frame_buffer = NULL;
+
+    // Discard completions from any drawing done before this clip.
+    while (xSemaphoreTake(s_transfer_done, 0) == pdTRUE) {
     }
-    if (jpeg_dec_handle) {
-        jpeg_dec_close(jpeg_dec_handle);
-        jpeg_dec_handle = NULL;
+
+    const int64_t frame_us = 1000000LL / a.fps;
+    const int64_t t0 = a.start_us ? a.start_us : esp_timer_get_time();
+    size_t pos = 0, start, len;
+    int k = 0;
+
+    while (!atomic_load(&s_stop) && next_frame(a.data, a.size, pos, &start, &len)) {
+        pos = start + len;
+        const int64_t due = t0 + (int64_t)frame_idx * frame_us;
+        frame_idx++;
+
+        // More than a frame behind: skip decoding this one to catch up.
+        if (shown > 0 && esp_timer_get_time() > due + frame_us) {
+            dropped++;
+            continue;
+        }
+
+        // fb[k] may still be going out over SPI; transfers finish in order,
+        // and fb[k] was queued before the other buffer.
+        if (in_flight[k]) {
+            xSemaphoreTake(s_transfer_done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS));
+            in_flight[k] = false;
+        }
+
+        jpeg_dec_io_t io = {
+            .inbuf = (uint8_t *)a.data + start,
+            .inbuf_len = len,
+        };
+        jpeg_dec_header_info_t hdr;
+        int out_len = 0;
+        if (jpeg_dec_parse_header(dec, &io, &hdr) != JPEG_ERR_OK ||
+            jpeg_dec_get_outbuf_len(dec, &out_len) != JPEG_ERR_OK) {
+            bad++;
+            continue;
+        }
+        if (fb_size == 0) {
+            for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
+                fb[i] = jpeg_calloc_align(out_len, 16);
+                if (fb[i] == NULL) {
+                    ESP_LOGE(TAG, "Out of memory for %d x %d byte frame buffers",
+                             NUM_FRAME_BUFFERS, out_len);
+                    goto done;
+                }
+            }
+            fb_size = out_len;
+        } else if ((size_t)out_len > fb_size) {
+            bad++;   // frame larger than the first one; not supported
+            continue;
+        }
+
+        io.outbuf = fb[k];
+        io.out_size = out_len;
+        int64_t t = esp_timer_get_time();
+        if (jpeg_dec_process(dec, &io) != JPEG_ERR_OK) {
+            bad++;
+            continue;
+        }
+        int64_t dt = esp_timer_get_time() - t;
+        decode_total_us += dt;
+        if (dt > decode_max_us) {
+            decode_max_us = dt;
+        }
+
+        int64_t wait_us = due - esp_timer_get_time();
+        if (wait_us >= 1000) {
+            vTaskDelay(pdMS_TO_TICKS(wait_us / 1000));
+        }
+
+        esp_lcd_panel_draw_bitmap(panel_handle, Offset_X, Offset_Y,
+                                  Offset_X + hdr.width, Offset_Y + hdr.height, fb[k]);
+        in_flight[k] = true;
+        shown++;
+
+        if (!backlight_on) {
+            // Light up only once the first frame is on the panel, so the
+            // previous clip's last frame never flashes.
+            xSemaphoreTake(s_transfer_done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS));
+            in_flight[k] = false;
+            BK_Light(100);
+            backlight_on = true;
+        }
+        k = (k + 1) % NUM_FRAME_BUFFERS;
     }
-    
-    is_playing = false;
-    player_task_handle = NULL;
-    ESP_LOGI(TAG, "MJPEG player task ended");
+
+    for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
+        if (in_flight[i]) {
+            xSemaphoreTake(s_transfer_done, pdMS_TO_TICKS(TRANSFER_TIMEOUT_MS));
+        }
+    }
+
+    int64_t elapsed_us = esp_timer_get_time() - t0;
+    ESP_LOGI(TAG, "%s: %lu frames @ %lu fps, shown %lu, dropped %lu, bad %lu; "
+             "decode avg %.1f ms, max %.1f ms; took %.2f s (clip %.2f s)",
+             atomic_load(&s_stop) ? "Stopped" : "Done",
+             frame_idx, a.fps, shown, dropped, bad,
+             shown ? decode_total_us / 1000.0 / shown : 0.0, decode_max_us / 1000.0,
+             elapsed_us / 1e6, frame_idx * frame_us / 1e6);
+
+done:
+    BK_Light(0);
+    esp_lcd_panel_disp_sleep(panel_handle, true);
+    for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
+        if (fb[i]) {
+            jpeg_free_align(fb[i]);
+        }
+    }
+    if (dec) {
+        jpeg_dec_close(dec);
+    }
+    atomic_store(&s_playing, false);
     vTaskDelete(NULL);
 }
 
-esp_err_t mjpeg_player_init(void) {
-    ESP_LOGI(TAG, "Initializing MJPEG player");
-    // JPEG decoder is initialized automatically when first used
-    return ESP_OK;
+esp_err_t mjpeg_player_init(void)
+{
+    s_transfer_done = xSemaphoreCreateCounting(NUM_FRAME_BUFFERS + 2, 0);
+    if (s_transfer_done == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    const esp_lcd_panel_io_callbacks_t cbs = {
+        .on_color_trans_done = on_color_trans_done,
+    };
+    return esp_lcd_panel_io_register_event_callbacks(lcd_io_handle, &cbs, NULL);
 }
 
-esp_err_t mjpeg_player_play(const uint8_t *data, size_t size) {
-    if (is_playing) {
-        ESP_LOGW(TAG, "Player already playing, stopping first");
-        mjpeg_player_stop();
-        vTaskDelay(pdMS_TO_TICKS(100));  // Wait for task to stop
-    }
-    
-    if (data == NULL || size == 0) {
-        ESP_LOGE(TAG, "Invalid memory data");
+esp_err_t mjpeg_player_play(const uint8_t *data, size_t size, uint32_t fps, int64_t start_us)
+{
+    if (data == NULL || size == 0 || fps == 0) {
         return ESP_ERR_INVALID_ARG;
     }
-    
-    ESP_LOGI(TAG, "Starting playback from memory (size: %zu bytes)", size);
-    
-    // Allocate playback context
-    playback_context_t *ctx = (playback_context_t *)malloc(sizeof(playback_context_t));
-    if (ctx == NULL) {
-        ESP_LOGE(TAG, "Failed to allocate playback context");
+    if (s_transfer_done == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    mjpeg_player_stop();
+
+    play_args_t *a = malloc(sizeof(*a));
+    if (a == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    
-    ctx->memory_data = data;
-    ctx->memory_size = size;
-    
-    is_playing = true;
-    
-    // Create player task
-    BaseType_t ret = xTaskCreate(
-        mjpeg_player_task,
-        "mjpeg_player",
-        8192,  // Stack size
-        (void *)ctx,
-        5,     // Priority
-        &player_task_handle
-    );
-    
-    if (ret != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create player task");
-        free(ctx);
-        is_playing = false;
+    *a = (play_args_t){ .data = data, .size = size, .fps = fps, .start_us = start_us };
+
+    atomic_store(&s_stop, false);
+    atomic_store(&s_playing, true);
+    if (xTaskCreate(player_task, "mjpeg_player", 8192, a, 5, NULL) != pdPASS) {
+        free(a);
+        atomic_store(&s_playing, false);
         return ESP_ERR_NO_MEM;
     }
-    
     return ESP_OK;
 }
 
-esp_err_t mjpeg_player_stop(void) {
-    if (!is_playing) {
+esp_err_t mjpeg_player_stop(void)
+{
+    if (!atomic_load(&s_playing)) {
         return ESP_OK;
     }
-    
-    ESP_LOGI(TAG, "Stopping MJPEG player");
-    is_playing = false;
-    
-    // Wait for task to finish (with timeout)
-    if (player_task_handle != NULL) {
-        int timeout = 100;  // 10 seconds timeout
-        while (player_task_handle != NULL && timeout-- > 0) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
+    atomic_store(&s_stop, true);
+    for (int i = 0; i < 200 && atomic_load(&s_playing); i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
-    
-    return ESP_OK;
+    return atomic_load(&s_playing) ? ESP_ERR_TIMEOUT : ESP_OK;
 }
 
-bool mjpeg_player_is_playing(void) {
-    return is_playing;
+bool mjpeg_player_is_playing(void)
+{
+    return atomic_load(&s_playing);
 }
-

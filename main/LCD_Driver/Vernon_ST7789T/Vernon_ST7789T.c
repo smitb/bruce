@@ -2,6 +2,9 @@
  * SPDX-FileCopyrightText: 2021-2022 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Modified for this project: derived from Espressif's esp_lcd ST7789 driver,
+ * with the init sequence for the ST7789T panel on the Waveshare ESP32-C6-LCD-1.47.
  */
 
 #include <stdlib.h>
@@ -36,6 +39,7 @@ static esp_err_t panel_st7789t_mirror(esp_lcd_panel_t *panel, bool mirror_x, boo
 static esp_err_t panel_st7789t_swap_xy(esp_lcd_panel_t *panel, bool swap_axes);
 static esp_err_t panel_st7789t_set_gap(esp_lcd_panel_t *panel, int x_gap, int y_gap);
 static esp_err_t panel_st7789t_disp_on_off(esp_lcd_panel_t *panel, bool off);
+static esp_err_t panel_st7789t_sleep(esp_lcd_panel_t *panel, bool sleep);
 
 typedef struct {
     esp_lcd_panel_t base;
@@ -109,9 +113,9 @@ esp_err_t esp_lcd_new_panel_st7789t(const esp_lcd_panel_io_handle_t io, const es
     st7789t->base.mirror = panel_st7789t_mirror;
     st7789t->base.swap_xy = panel_st7789t_swap_xy;
     st7789t->base.disp_on_off = panel_st7789t_disp_on_off;
+    st7789t->base.disp_sleep = panel_st7789t_sleep;
     *ret_panel = &(st7789t->base);
     ESP_LOGD(TAG, "new st7789t panel @%p", st7789t);
-    // printf("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n");
     return ESP_OK;
 
 err:
@@ -160,25 +164,22 @@ static esp_err_t panel_st7789t_init(esp_lcd_panel_t *panel)
     st7789t_panel_t *st7789t = __containerof(panel, st7789t_panel_t, base);
     esp_lcd_panel_io_handle_t io = st7789t->io;
     // LCD goes into sleep mode and display will be turned off after power on reset, exit sleep mode first
-    // printf("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\r\n");
     esp_lcd_panel_io_tx_param(io, LCD_CMD_SLPOUT, NULL, 0);
     vTaskDelay(pdMS_TO_TICKS(100));
-    // esp_lcd_panel_io_tx_param(io, LCD_CMD_MADCTL, (uint8_t[]) {st7789t->madctl_val,}, 1);
-    // esp_lcd_panel_io_tx_param(io, LCD_CMD_COLMOD, (uint8_t[]) {st7789t->colmod_cal,}, 1);
-    
-    /* Memory Data Access Control, MX=MV=1, MY=ML=MH=0, RGB=0 */
-    esp_lcd_panel_io_tx_param(io, 0x36, (uint8_t []){0x00}, 1);                           // 0x36: 接口像素格式 X镜像，Y镜像
-    /* Interface Pixel Format, 16bits/pixel for RGB/MCU interface */
-    esp_lcd_panel_io_tx_param(io, 0x3A, (uint8_t []){0x55}, 1);                           // 0x3A: Porch 设置
-    
-    esp_lcd_panel_io_tx_param(io, 0xB0, (uint8_t []){0x00, 0xE8}, 2);   
+
+    /* MADCTL (0x36): default orientation here; LCD_Init sets mirroring/BGR via esp_lcd_panel_mirror() */
+    esp_lcd_panel_io_tx_param(io, 0x36, (uint8_t []){0x00}, 1);
+    /* COLMOD (0x3A): 16 bits/pixel (RGB565). Fixed: bits_per_pixel from the config is not applied. */
+    esp_lcd_panel_io_tx_param(io, 0x3A, (uint8_t []){0x55}, 1);
+    /* RAMCTRL (0xB0): RGB565 little-endian, so the MJPEG player can send decoder output unswapped */
+    esp_lcd_panel_io_tx_param(io, 0xB0, (uint8_t []){0x00, 0xE8}, 2);
     /* Porch Setting */
-    esp_lcd_panel_io_tx_param(io, 0xB2, (uint8_t []){0x0c, 0x0c, 0x00, 0x33, 0x33}, 5);      
+    esp_lcd_panel_io_tx_param(io, 0xB2, (uint8_t []){0x0c, 0x0c, 0x00, 0x33, 0x33}, 5);
     /* Gate Control, Vgh=13.65V, Vgl=-10.43V */
     esp_lcd_panel_io_tx_param(io, 0xB7, (uint8_t []){0x75}, 1);
     /* VCOM Setting, VCOM=1.175V */
     esp_lcd_panel_io_tx_param(io, 0xBB, (uint8_t []){0x1A}, 1);
-    /* LCM Control, XOR: BGR, MX, MH */
+    /* LCM Control (vendor init value) */
     esp_lcd_panel_io_tx_param(io, 0xC0, (uint8_t []){0x80}, 1);
     /* VDV and VRH Command Enable, enable=1 */
     esp_lcd_panel_io_tx_param(io, 0xC2, (uint8_t []){0x01, 0xff}, 2);
@@ -189,16 +190,15 @@ static esp_err_t panel_st7789t_init(esp_lcd_panel_t *panel)
     /* Frame Rate Control, 60Hz, inversion=0 */
     esp_lcd_panel_io_tx_param(io, 0xC6, (uint8_t []){0x0F}, 1);
     /* Power Control 1, AVDD=6.8V, AVCL=-4.8V, VDDS=2.3V */
-    esp_lcd_panel_io_tx_param(io, 0xD0, (uint8_t []){0xA4, 0xA1}, 1);
+    esp_lcd_panel_io_tx_param(io, 0xD0, (uint8_t []){0xA4, 0xA1}, 2);
     /* Positive Voltage Gamma Control */
     esp_lcd_panel_io_tx_param(io, 0xE0, (uint8_t []){0xD0, 0x0D, 0x14, 0x0D, 0x0D, 0x09, 0x38, 0x44, 0x4E, 0x3A, 0x17, 0x18, 0x2F, 0x30}, 14);
     /* Negative Voltage Gamma Control */
     esp_lcd_panel_io_tx_param(io, 0xE1, (uint8_t []){0xD0, 0x09, 0x0F, 0x08, 0x07, 0x14, 0x37, 0x44, 0x4D, 0x38, 0x15, 0x16, 0x2C, 0x2E}, 14);
-    /* Sleep Out */
+    /* Display Inversion On (INVON) - required for correct colours on this IPS panel */
     esp_lcd_panel_io_tx_param(io, 0x21, NULL, 0);
-    /* Display On */
+    /* Display On, then RAMWR (vendor sequence; LCD_Init puts the panel to sleep afterwards) */
     esp_lcd_panel_io_tx_param(io, 0x29, NULL, 0);
-
     esp_lcd_panel_io_tx_param(io, 0x2C, NULL, 0);
 
     return ESP_OK;
@@ -303,5 +303,14 @@ static esp_err_t panel_st7789t_disp_on_off(esp_lcd_panel_t *panel, bool on_off)
         command = LCD_CMD_DISPOFF;
     }
     esp_lcd_panel_io_tx_param(io, command, NULL, 0);
+    return ESP_OK;
+}
+
+static esp_err_t panel_st7789t_sleep(esp_lcd_panel_t *panel, bool sleep)
+{
+    st7789t_panel_t *st7789t = __containerof(panel, st7789t_panel_t, base);
+    esp_lcd_panel_io_tx_param(st7789t->io, sleep ? LCD_CMD_SLPIN : LCD_CMD_SLPOUT, NULL, 0);
+    // Datasheet: wait 5 ms after SLPIN/SLPOUT before the next command.
+    vTaskDelay(pdMS_TO_TICKS(5));
     return ESP_OK;
 }
