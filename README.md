@@ -1,5 +1,7 @@
 # Ode to Bruce — Zigbee Christmas ornament
 
+[![Build](https://github.com/smitb/bruce/actions/workflows/build.yml/badge.svg)](https://github.com/smitb/bruce/actions/workflows/build.yml)
+
 An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG video on a 172x320 ST7789T LCD, audio through a MAX98357A amp) when it's switched ON over Zigbee. Clips are managed from a web page over Wi-Fi; the SD card inside the ornament never has to come out.
 
 ## Features
@@ -82,6 +84,24 @@ tools/idf -p /dev/ttyACM0 flash monitor     # Ctrl+] leaves the monitor
 The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't connect: hold BOOT, tap RESET, release BOOT, retry. After changing `sdkconfig.defaults`, delete `sdkconfig` (it is generated).
 
 **Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
+
+### Releases
+
+`.github/workflows/build.yml` builds every push and pull request (same Docker image) and keeps the binaries as a workflow artifact. Pushing a tag `v*` also publishes a [GitHub Release](https://github.com/smitb/bruce/releases); tags with a `-` (`v0.1.0-alpha`, `-beta`, `-rc1`) become pre-releases. The app version (`git describe`) is the tag.
+
+```bash
+git tag v0.1.0-alpha && git push origin v0.1.0-alpha
+```
+
+Flashing a release without building (`pip install esptool`):
+
+```bash
+# Fresh board: bootloader + partition table + app in one image. Also wipes NVS
+# (Wi-Fi credentials, play mode); Zigbee pairing and clips stay.
+esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x0 bruce-v0.1.0-alpha-full.bin
+# Update: app only, keeps NVS, pairing and clips
+esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x10000 bruce.bin
+```
 
 ## Zigbee pairing
 

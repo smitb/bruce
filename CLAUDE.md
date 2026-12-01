@@ -19,6 +19,8 @@ tools/idf -p /dev/ttyACM0 erase-flash     # resets Zigbee pairing AND the clips 
 tools/idf shell                           # bash in the container (esptool.py, parttool.py, ...)
 ```
 
+CI: `.github/workflows/build.yml` builds every push/PR in the same image and uploads the binaries; pushing a tag `v*` creates a GitHub Release (pre-release when the tag contains `-`, e.g. `v0.1.0-alpha`). The app version comes from `git describe`.
+
 Clips (host Python + ffmpeg, no container needed):
 
 ```bash
