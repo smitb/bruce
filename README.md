@@ -98,11 +98,13 @@ main/
   main.c              events, clip selection, debug console, BOOT button
   MJPEG_Player/       video: decode from flash, double-buffered, timed     (README)
   Audio_Player/       audio: I2S with timed start, volume                  (README)
-  Media_Store/        active clips in the 'media' flash partition (+ clip_format.h)
-  Clip_Library/       .clip files on the SD card, copy into Media_Store
-  Upload_Mode/        Wi-Fi, web page (index.html), JSON API, status screen
+  Media_Store/        active clips in the 'media' flash partition (+ clip_format.h)  (README)
+  Clip_Library/       .clip files on the SD card, copy into Media_Store     (README)
+  Upload_Mode/        Wi-Fi, web page (index.html), JSON API, status screen (README)
   Zigbee/             On/Off light endpoint                                 (README)
-  LCD_Driver/ SD_Card/ RGB/
+  LCD_Driver/         ST7789T panel, backlight, text canvas + font          (README)
+  SD_Card/            microSD on the shared SPI bus                         (README)
+  RGB/                WS2812 status LED                                     (README)
 tools/                idf (Docker wrapper), encode_clip.py, pack_media.py, upload_media,
                       ornament (API client), devlog.py, clipfmt.py (formats),
                       gen_font.py (regenerates the LCD font; needs Pillow)

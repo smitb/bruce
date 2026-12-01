@@ -56,4 +56,4 @@ Key design constraints that span modules:
 
 Open work and known limitations (Zigbee2MQTT controls/metrics etc.) are listed under "Known limitations / TODO" in README.md; keep that list current.
 
-Per-module READMEs: `main/{MJPEG_Player,Audio_Player,Zigbee}/README.md`. Pinout table, enclosure (`ornament/*.stl`) and third-party notices are in the top-level README.md.
+Every module under `main/` has a README.md (API, formats, how it works); keep it current when changing the module. Pinout table, enclosure (`ornament/*.stl`) and third-party notices are in the top-level README.md.
