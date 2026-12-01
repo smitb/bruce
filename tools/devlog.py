@@ -5,10 +5,11 @@ Runs inside the ESP-IDF container (it has pyserial):
 
     tools/idf shell -c "python tools/devlog.py -t 20 p"   # play, log 20 s
     tools/idf shell -c "python tools/devlog.py --reset"   # reboot, log boot
-    tools/idf shell -c "python tools/devlog.py --reset -t 20 p@6 s@8"  # timed commands
+    tools/idf shell -c "python tools/devlog.py --reset -t 20 p@6 s@9"  # timed commands
 
 Commands (single characters, see console_task in main/main.c):
-    p = play, s = stop, 0-9 = volume 0-90 %, f = volume 100 %
+    p = play, s = stop, m = random/sequential, 0-9 = volume 0-90 %, f = volume 100 %,
+    U / N = enter / leave upload mode, L / E / A = SD library list / export / activate
 """
 import argparse
 import sys

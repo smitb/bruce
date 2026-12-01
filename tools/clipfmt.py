@@ -65,7 +65,7 @@ def count_jpeg_frames(mjpeg: bytes) -> int:
 
 
 def jpeg_size(mjpeg: bytes):
-    """Width and height from the first frame's SOF0/SOF2 segment."""
+    """Width and height from the first frame's SOF0/SOF1/SOF2 segment."""
     p = 2
     while p + 9 < len(mjpeg):
         if mjpeg[p] != 0xFF:

@@ -1,32 +1,20 @@
 # Zigbee Module
 
-This module implements a Zigbee Home Automation (HA) On/Off Light device for the ESP32-C6 video player. When the switch is turned ON via Zigbee, it triggers video/audio playback with RGB LED cycling. When playback completes, the switch automatically turns OFF.
+A Zigbee Home Automation (HA) On/Off Light, running as an End Device on the ESP32-C6's native 802.15.4 radio. **ON** plays one clip from flash, picked at random or in order. **OFF** stops it. When the clip ends, the ornament switches itself back OFF.
 
-## Features
+This module only reports On/Off commands and network events to `main.c` through callbacks. It never touches the players or the LED.
 
-- **HA On/Off Light Device**: Standard Zigbee Home Automation light profile
-- **Video Playback Trigger**: Turning ON plays `bruce.mjpeg` + `bruce.wav`
-- **RGB LED Cycling**: LED cycles through colors during playback
-- **Auto-Off**: Switch turns OFF when playback completes
-- **Network Persistence**: Remembers network settings across reboots
-- **Visual Feedback**: LED blinks to indicate network events
+## How it works
 
-## How It Works
+1. **Startup**: the Zigbee stack initializes and starts network steering (it searches for a network).
+2. **Pairing**: put your coordinator in pairing mode (Zigbee2MQTT: *Permit join*) and the device joins.
+3. **Joined**: the LED blinks green 3 times. After a reboot on a known network it blinks green twice, quickly.
+4. **Control**: ON plays a clip, and the LED cycles colours while it plays.
+5. **Complete**: when playback ends, is stopped or fails, the switch reports OFF.
 
-1. **Startup**: Zigbee stack initializes and starts network steering (searching for a network)
-2. **Pairing**: Put your Zigbee coordinator in pairing mode - the device will join
-3. **Joined**: LED blinks 3 times (green) when successfully joined
-4. **Control**: Send ON command → plays video+audio with RGB cycling
-5. **Complete**: When playback finishes, switch auto-turns OFF
+Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started. The ornament rejoins without re-pairing when it leaves upload mode.
 
-## Hardware Requirements
-
-- **ESP32-C6**: Uses the native IEEE 802.15.4 radio (no external module needed)
-- **RGB LED**: WS2812 LED on GPIO 8 (already configured in the project)
-
-> **Note**: Zigbee and Bluetooth cannot be used simultaneously on ESP32-C6 as they share the same radio hardware. Bluetooth is disabled when Zigbee is enabled.
-
-## Zigbee Device Information
+## Device information
 
 | Property | Value |
 |----------|-------|
@@ -36,114 +24,85 @@ This module implements a Zigbee Home Automation (HA) On/Off Light device for the
 | Manufacturer | mWerks |
 | Model | Ode to Bruce |
 
-## Clusters Supported
-
 | Cluster | Role | Description |
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
-| Identify (0x0003) | Server | Device identification |
+| Identify (0x0003) | Server | Present, but gives no visible response |
 | On/Off (0x0006) | Server | Playback trigger |
 
-## Behavior
+## Behaviour
 
 | Zigbee Command | Action |
 |----------------|--------|
-| ON | Start video+audio playback with RGB cycling |
-| OFF | (No action - switch auto-turns OFF after playback) |
+| ON | Play one clip (random or sequential) with the LED cycling colours |
+| OFF | Stop playback |
 
-| Event | LED Behavior |
-|-------|--------------|
-| Network Joined | 3x green blink |
-| Reconnected | 2x quick green blink |
-| Playback Active | RGB color cycling |
-| Idle | LED off |
+| Event | LED |
+|-------|-----|
+| Network joined | 3x green blink |
+| Rejoined after reboot | 2x quick green blink |
+| ON but no clips in flash | 3x red blink, switch goes back OFF |
+| Playback | colour cycling |
+| Upload mode | dim blue |
+| Idle | off |
 
-## Integration with Home Assistant / Zigbee2MQTT
+## Home Assistant / Zigbee2MQTT
 
-After pairing, the device appears as a standard Zigbee switch. You can:
-
-1. Toggle it from the device page to trigger playback
-2. Add it to dashboards
-3. Use it in automations
-
-### Example Automation (Home Assistant)
+The device shows up as an on/off **light**. Toggle it to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
-  - alias: "Play Video on Motion"
+  - alias: "Play a scene on motion"
     trigger:
       - platform: state
         entity_id: binary_sensor.motion_sensor
         to: 'on'
     action:
-      - service: switch.turn_on
-        entity_id: switch.ode_to_bruce
+      - service: light.turn_on
+        target:
+          entity_id: light.ode_to_bruce
 ```
 
-## Factory Reset
+## Factory reset
 
-To reset Zigbee settings (forget network, rejoin):
+Erase the flash and flash the firmware again:
 
-```c
-// Call from your code:
-zigbee_factory_reset();
-```
-
-Or erase the flash partitions:
 ```bash
-idf.py erase-flash
+tools/idf -p /dev/ttyACM0 erase-flash
+tools/idf -p /dev/ttyACM0 flash
 ```
 
-## API Reference
+This also wipes the clips in flash, so write them again afterwards from upload mode or with `tools/upload_media --usb`. `zigbee_factory_reset()` exists in the API, but the firmware has no button or console key that calls it.
 
-### `zigbee_init()`
-Initialize the Zigbee stack. Call once at startup before `zigbee_start()`.
+## API
 
-### `zigbee_start()`
-Start the Zigbee task. Begins network steering to join a coordinator.
+| Function | Purpose |
+|----------|---------|
+| `zigbee_init()` | Set up the stack as an End Device. Call once, before `zigbee_start()`. |
+| `zigbee_start()` | Start the Zigbee task, which joins or rejoins a network. |
+| `zigbee_register_on_off_callback(cb)` | Called (in the Zigbee task) when an ON/OFF command arrives. `main.c` posts a PLAY/STOP event. |
+| `zigbee_register_status_callback(cb)` | Network events (joined, rejoined, left) for LED feedback. |
+| `zigbee_set_on_off(on)` | Set and report the On/Off state from any task (takes the Zigbee lock). Used for console play and when playback ends, is stopped or fails. |
+| `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
+| `zigbee_factory_reset()` | Erase the Zigbee network settings and restart. |
 
-### `zigbee_is_connected()`
-Returns `true` if currently joined to a Zigbee network.
-
-### `zigbee_light_get_state()`
-Returns `true` if the switch is currently ON (playback active).
-
-### `zigbee_set_on_off(bool on)`
-Programmatically set the switch state. Called automatically when playback completes.
-
-### `zigbee_register_on_off_callback(callback)`
-Register a callback for ON/OFF commands. Used by main.c to trigger playback.
-
-### `zigbee_factory_reset()`
-Erase all Zigbee network settings and restart.
+Callbacks run in the Zigbee task and must only post events. Any other task must hold `esp_zb_lock_acquire/release` around `esp_zb_*` calls.
 
 ## Troubleshooting
 
-### Device won't join network
-- Ensure coordinator is in pairing/permit join mode
-- Check serial output for error messages
-- Try `idf.py erase-flash` and reflash to reset all settings
+- **Won't join**: make sure the coordinator permits joining, and check the serial log (`tools/idf -p /dev/ttyACM0 monitor`). If it still won't join, do a factory reset (see above).
+- **Nothing plays on ON (3 red blinks)**: there are no clips in flash. Check the `MEDIA_STORE` lines in the boot log, then write a set from upload mode.
+- **Build errors about Zigbee headers**: `tools/idf fullclean && tools/idf build`. This needs ESP-IDF 5.3 or later; `tools/idf` uses 5.3.2.
 
-### Video not playing when ON is sent
-- Check serial output for playback errors
-- Verify media files are cached (check startup logs)
-- Ensure SD card has `bruce.mjpeg` and `bruce.wav`
+## Partitions
 
-### Build errors about missing Zigbee headers
-- Run `idf.py fullclean` then rebuild
-- Ensure `esp-zigbee-lib` and `esp-zboss-lib` are in `idf_component.yml`
-- Check ESP-IDF version is 5.0 or later
-
-## Based On
-
-[ESP-Zigbee-SDK HA On/Off Light Example](https://github.com/espressif/esp-zigbee-sdk/tree/main/examples/esp_zigbee_HA_sample/HA_on_off_light)
-
-## Partition Requirements
-
-The following partitions are needed for Zigbee:
+The Zigbee stack needs these partitions (see `partitions.csv`). Keep their offsets, or the device loses its pairing:
 
 | Partition | Size | Purpose |
 |-----------|------|---------|
-| nvs | 24KB | General NVS storage |
-| zb_storage | 64KB | Zigbee network data |
-| zb_fct | 4KB | Factory configuration |
+| zb_storage | 64 KB | Zigbee network data |
+| zb_fct | 4 KB | Factory configuration |
+
+## Based on
+
+[ESP-Zigbee-SDK HA On/Off Light example](https://github.com/espressif/esp-zigbee-sdk/tree/main/examples/esp_zigbee_HA_sample/HA_on_off_light)

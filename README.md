@@ -13,9 +13,13 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 
 ## Hardware
 
-- Waveshare ESP32-C6-LCD-1.47 style board: ESP32-C6, **8 MB flash**, ST7789T 172x320 LCD, microSD slot, WS2812 LED
-- MAX98357A I2S amplifier + speaker
+- Board: [Waveshare ESP32-C6-LCD-1.47](https://www.amazon.nl/dp/B0FC6JTRYT): ESP32-C6, **8 MB flash**, ST7789T 172x320 LCD, microSD slot, WS2812 LED
+- Amplifier: [MAX98357A I2S 3 W class-D mono breakout](https://www.amazon.nl/dp/B0F21T7Q3P) (with screw terminal and header pins)
+- Speaker: [QUARKZMAN 3 W 8 Ω mini speaker](https://www.amazon.nl/dp/B0DB1TR9XB), 44 x 31 x 15 mm, JST-PH2.0 lead (sold in packs of 4)
 - microSD card (FAT32) — stays in the ornament as the clip library
+- Enclosure: 3D printed, see [Enclosure](#enclosure)
+
+<img src="docs/images/esp32-c6-lcd-1.47.jpg" alt="Waveshare ESP32-C6-LCD-1.47 board" height="200"> <img src="docs/images/amplifier.jpg" alt="MAX98357A I2S amplifier breakout" height="200"> <img src="docs/images/speaker.jpg" alt="QUARKZMAN 3 W 8 Ω mini speaker with JST-PH2.0 lead" height="200">
 
 | Component | GPIO | Function |
 |-----------|-----|----------|
@@ -25,7 +29,18 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 | WS2812 | 8 | data |
 | BOOT button | 9 | hold 3 s: upload mode |
 
-LCD and SD card share SPI2. The SD card is only used in upload mode; playback reads flash only.
+LCD and SD card share SPI2. The SD card is only used in upload mode (and by the debug console keys `L`/`E`/`A`); playback reads flash only.
+
+### Enclosure
+
+Printable STLs are in [`ornament/`](ornament/) (source: the [Onshape model](https://cad.onshape.com/documents/d975b05fcb914f2ddbb4c85d/w/9805346ad56bb09853e6f7c1/e/cb73d2023f97a90c55c3d3b9)):
+
+| Part | Size (mm) | |
+|------|-----------|---|
+| `display-side.stl` | 70 x 80 x 34 | front shell with the LCD |
+| `speaker-side.stl` | 70 x 80 x 35 | back shell with the speaker |
+| `cap.stl` | 21 x 7 x 21 | |
+| `clip.stl` | 15 x 10 x 10 | hanger loop; print separately and glue it to one of the shells |
 
 ## Making clips
 
@@ -34,18 +49,20 @@ A clip is one `.clip` file: 172x320 MJPEG video (rotated for the panel), 16 kHz 
 ```bash
 # 6 seconds starting at 1:15 of a movie, 15 fps, quality 12 (2 = best ... 31 = smallest)
 tools/encode_clip.py movie.mkv -s 01:15 -t 6 -o clips/yippee.clip
-#   clips/yippee.clip: 90 frames @ 15 fps, 6.00 s, 520 KB (...) = 8.2 % of the flash budget
+#   clips/yippee.clip: 90 frames @ 15 fps, 6.00 s, 520 KB (3.6 KB/frame, audio 16000 Hz) = 8.1 % of the flash budget
 ```
 
 `--fps` and `-q` trade smoothness and picture quality against flash space; up to ~24 fps plays without dropped frames. The flash holds about 6 MB of clips.
 
+No clips are included in this repository: make your own from films you own.
+
 ## Changing the clips (upload mode)
 
-1. **Enter upload mode**: hold the BOOT button for 3 s (or switch on "upload mode" from Zigbee2MQTT, phase 3). The screen shows **UPLOAD MODE** and where to connect. It also enters upload mode by itself when it has no clips.
+1. **Enter upload mode**: hold the BOOT button for 3 s (or press `U` on the debug console). The screen shows **UPLOAD MODE** and where to connect. It also enters upload mode by itself when it has no clips.
 2. **Open the page**: `http://bruce.local` on your network. The first time, the ornament has no Wi-Fi settings and starts its own network **Bruce-Upload** (password on its screen): connect to it, open `http://192.168.4.1`, and save your home Wi-Fi under *Wi-Fi settings*.
 3. **Add clips to the library** (stored on the SD card), **tick the ones to play**, press **Write to ornament**, then **Done**. The ornament restarts, rejoins Zigbee (no re-pairing) and plays the new set.
 
-From a terminal, the same API: `tools/ornament list | upload FILES | delete NAME | activate NAMES... | done`.
+From a terminal, the same API: `tools/ornament info | list | upload FILES... | delete NAMES... | activate NAMES... | done` (Wi-Fi settings are only on the web page).
 
 Without Wi-Fi, over USB: `tools/pack_media.py clips/*.clip` then `tools/upload_media --usb` (writes only the clips; app and Zigbee pairing stay).
 
@@ -72,7 +89,7 @@ The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't c
 2. The ornament joins by itself; the LED blinks green 3 times.
 3. It appears as **Ode to Bruce** (manufacturer mWerks). **ON** plays a scene, **OFF** stops it.
 
-Bluetooth is disabled: Zigbee needs the C6's shared 2.4 GHz radio. Wi-Fi only runs in upload mode, when Zigbee is off.
+Bluetooth is not used and is disabled to save flash and RAM. Wi-Fi only runs in upload mode, when Zigbee is off.
 
 ## Layout
 
@@ -87,7 +104,8 @@ main/
   Zigbee/             On/Off light endpoint                                 (README)
   LCD_Driver/ SD_Card/ RGB/
 tools/                idf (Docker wrapper), encode_clip.py, pack_media.py, upload_media,
-                      ornament (API client), devlog.py, clipfmt.py (formats), gen_font.py
+                      ornament (API client), devlog.py, clipfmt.py (formats),
+                      gen_font.py (regenerates the LCD font; needs Pillow)
 partitions.csv        app 1.56 MB | Zigbee | media 6.25 MB (8 MB flash)
 ```
 
@@ -99,6 +117,25 @@ partitions.csv        app 1.56 MB | Zigbee | media 6.25 MB (8 MB flash)
 - **Zigbee won't pair**: permit join on the coordinator; `tools/idf -p /dev/ttyACM0 erase-flash` resets pairing (and the clips in flash).
 - **No sound**: check MAX98357A wiring (BCLK 19, DIN 20, LRC 18) and that its SD pin is high or floating.
 
+## Known limitations / TODO
+
+- **Zigbee2MQTT controls**: not implemented yet. Upload mode, random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported.
+- **Identify** cluster is present but gives no visible response.
+- **Zigbee factory reset** only by erasing the flash, which also wipes the clips. `zigbee_factory_reset()` exists, but no button or console key calls it.
+- **Volume** is not saved; it is back to 100 % after a reboot (the play mode is saved).
+- **Clip names**: the device library accepts up to 40 characters of letters, digits, space and `-_.`. `pack_media.py` accepts any name under 48 bytes and doesn't check for duplicates, so a clip written over USB can have a name that console `E` (export to SD) rejects.
+- **Duration** shown by the laptop tools is the longer of video and audio; the device shows the video length.
+- **Debug console in upload mode**: only `U`/`N` and logs are meaningful there; `p`/`s`/`L`/`E`/`A` aren't handled, and `p` may crash because Zigbee isn't running.
+- **Long Wi-Fi names** are clipped on the upload-mode screen.
+- **`tools/devlog.py`** defaults to `/dev/ttyACM0` and ignores `ESPPORT`; pass `-p` for another port.
+
 ## License
 
-Provided as-is for personal and educational use. The bitmap font is generated from DejaVu Sans Mono (Bitstream Vera license).
+MIT, see [LICENSE](LICENSE). Clips are not included.
+
+Third-party code and data in this repository:
+
+- `main/LCD_Driver/Vernon_ST7789T/`: derived from Espressif's esp_lcd ST7789 driver, Apache-2.0 (see the SPDX headers), modified for the ST7789T panel.
+- `main/LCD_Driver/ST7789.c/.h`, `main/RGB/`: based on the Waveshare ESP32-C6-LCD-1.47 demo code.
+- `main/Zigbee/`: based on Espressif's [ESP-Zigbee-SDK HA_on_off_light example](https://github.com/espressif/esp-zigbee-sdk/tree/main/examples/esp_zigbee_HA_sample/HA_on_off_light).
+- `main/LCD_Driver/font8x16.h`: bitmap generated from DejaVu Sans Mono. DejaVu fonts are based on Bitstream Vera; Bitstream Vera is a trademark of Bitstream, Inc. See the [DejaVu license](https://dejavu-fonts.github.io/License.html).

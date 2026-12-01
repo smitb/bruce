@@ -7,7 +7,7 @@ existing .mjpeg + .wav pair.
 
 Video: 172x320 (rotated 90 degrees for the panel), MJPEG at --fps and
 --quality (2 = best/largest ... 31 = worst/smallest). Audio: 16-bit mono WAV
-at --rate. Needs ffmpeg on the PATH for the first form.
+at --rate. Needs ffmpeg on the PATH unless both --mjpeg and --wav are given.
 """
 import argparse
 import os
@@ -29,7 +29,7 @@ ap.add_argument("--fps", type=int, default=15, help="frame rate (default 15)")
 ap.add_argument("-q", "--quality", type=int, default=12,
                 help="MJPEG quality, 2 (best) .. 31 (smallest); default 12")
 ap.add_argument("--rate", type=int, default=16000, help="audio sample rate (default 16000)")
-ap.add_argument("--no-rotate", action="store_true", help="source is already portrait 172x320")
+ap.add_argument("--no-rotate", action="store_true", help="source is already portrait (no 90 degree rotation)")
 ap.add_argument("--mjpeg", help="use this ready-made .mjpeg instead of encoding")
 ap.add_argument("--wav", help="use this ready-made .wav instead of encoding")
 args = ap.parse_args()

@@ -24,7 +24,8 @@ args=(
 )
 [ -t 0 ] && [ -t 1 ] && args+=(-it)
 
-# Serial port: ESPPORT, else the -p/--port argument, else the first ttyACM/ttyUSB found.
+# Serial port: the -p/--port argument, else ESPPORT, else the first ttyACM/ttyUSB found.
+# ("shell" is only recognised as the first argument.)
 port="${ESPPORT:-}"
 prev=""
 for a in "$@"; do

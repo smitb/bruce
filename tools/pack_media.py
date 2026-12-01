@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the media partition image from .clip files (USB fallback for the
-web upload): the same layout the firmware writes when a set is activated.
+web upload): the same index and clip layout the firmware writes when a set
+is activated.
 
     tools/pack_media.py clips/*.clip -o build/media.bin
     tools/upload_media --usb build/media.bin
