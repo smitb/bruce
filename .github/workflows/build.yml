@@ -1,0 +1,82 @@
+# Builds the firmware on every push/PR; a pushed tag v* also publishes a GitHub
+# Release with the binaries (tags with a '-', e.g. v0.1.0-alpha, are pre-releases).
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Same image as tools/idf and .devcontainer, so CI builds what you build locally.
+    container: espressif/idf:v5.3.2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history + tags: ESP-IDF sets the app version from `git describe`
+
+      - name: Mark the checkout safe for git (container runs as root)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
+          idf.py size
+
+      - name: Package
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          ver="$(git describe --tags --always --dirty)"
+          mkdir dist
+          cp build/bootloader/bootloader.bin \
+             build/partition_table/partition-table.bin \
+             build/bruce.bin \
+             build/flasher_args.json dist/
+          # One image to write at 0x0 on a fresh board (bootloader + partition table + app).
+          (cd build && esptool.py --chip esp32c6 merge_bin -o "../dist/bruce-${ver}-full.bin" @flash_args)
+          (cd dist && sha256sum * > SHA256SUMS)
+          app=$(stat -c %s build/bruce.bin)
+          echo "Version ${ver}: app ${app} bytes of $((0x190000)) (factory), $(( app * 100 / 0x190000 ))%" | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bruce-firmware
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bruce-firmware
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          body: |
+            Firmware for the ESP32-C6 (8 MB flash). Clips are not included; load them in upload mode or with `tools/upload_media`.
+
+            **Fresh board** (also wipes NVS: Wi-Fi credentials, play mode; keeps Zigbee pairing and clips):
+            ```
+            esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x0 bruce-${{ github.ref_name }}-full.bin
+            ```
+            **Update** (keeps NVS, Zigbee pairing and clips):
+            ```
+            esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x10000 bruce.bin
+            ```
