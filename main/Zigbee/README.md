@@ -39,7 +39,7 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Endpoint 15 | Custom (0xFFF2) with Analog Output: clip number |
 | Endpoint 16 | On/Off Output (0x0002): shuffle switch |
 | Endpoint 17 | On/Off Output (0x0002): countdown switch |
-| Manufacturer | mWerks |
+| Manufacturer | Nakatomi |
 | Model | Ode to Bruce |
 
 Every endpoint has these clusters, plus On/Off or Analog Output:

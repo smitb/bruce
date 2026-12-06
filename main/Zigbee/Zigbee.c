@@ -369,7 +369,7 @@ static void add_basic_clusters(esp_zb_cluster_list_t *cluster_list)
     
     // Add manufacturer name and model identifier
     // ZCL strings need length prefix: first byte is string length, followed by characters
-    static char manufacturer[] = {6, 'm', 'W', 'e', 'r', 'k', 's'};
+    static char manufacturer[] = {8, 'N', 'a', 'k', 'a', 't', 'o', 'm', 'i'};
     static char model[] = {12, 'O', 'd', 'e', ' ', 't', 'o', ' ', 'B', 'r', 'u', 'c', 'e'};
     esp_zb_basic_cluster_add_attr(basic_cluster, ESP_ZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, manufacturer);
     esp_zb_basic_cluster_add_attr(basic_cluster, ESP_ZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);

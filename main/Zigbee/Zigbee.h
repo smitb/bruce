@@ -3,7 +3,7 @@
  * @brief Zigbee HA On/Off Light module for ESP32-C6
  * 
  * This module implements a Zigbee Home Automation On/Off Light device
- * ("Ode to Bruce", mWerks). It reports On/Off commands and network events to
+ * ("Ode to Bruce", Nakatomi). It reports On/Off commands and network events to
  * the application through callbacks; it does not touch the players or the LED.
  * 
  * Based on ESP-Zigbee-SDK HA_on_off_light example:

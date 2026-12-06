@@ -1,4 +1,4 @@
-// Zigbee2MQTT external converter for the "Ode to Bruce" ornament (mWerks).
+// Zigbee2MQTT external converter for the "Ode to Bruce" ornament (Nakatomi).
 //
 // Without it Z2M generates a definition with switches named after the
 // endpoint numbers. With it the device has:
@@ -67,7 +67,7 @@ function analogNumbers() {
 export default {
     zigbeeModel: ['Ode to Bruce'],
     model: 'Ode to Bruce',
-    vendor: 'mWerks',
+    vendor: 'Nakatomi',
     description: 'Christmas ornament that plays a video clip when switched on',
     extend: [
         m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16, countdown: 17}}),
