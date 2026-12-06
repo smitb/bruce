@@ -40,6 +40,13 @@ extern "C" {
 #define ZIGBEE_LED_ENDPOINT 12
 
 /**
+ * @brief Zigbee endpoint for the mute switch (HA On/Off Output)
+ *
+ * ON mutes the audio, OFF unmutes it (saved by main.c).
+ */
+#define ZIGBEE_MUTE_ENDPOINT 13
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
@@ -51,6 +58,9 @@ typedef void (*zigbee_upload_callback_t)(void);
 
 /** Callback for the LED switch (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_led_callback_t)(bool on);
+
+/** Callback for the mute switch, @p on = muted (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_mute_callback_t)(bool on);
 
 /** Network events for user feedback (e.g. LED blinks). */
 typedef enum {
@@ -126,6 +136,11 @@ void zigbee_register_upload_callback(zigbee_upload_callback_t callback);
 void zigbee_register_led_callback(zigbee_led_callback_t callback);
 
 /**
+ * @brief Register a callback for the mute switch
+ */
+void zigbee_register_mute_callback(zigbee_mute_callback_t callback);
+
+/**
  * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
  */
 void zigbee_register_status_callback(zigbee_status_callback_t callback);
@@ -156,6 +171,11 @@ void zigbee_set_upload_switch(bool on);
  * setting). After: sets and reports it like zigbee_set_on_off() (any task).
  */
 void zigbee_set_led_switch(bool on);
+
+/**
+ * @brief Set the mute switch state (ON = muted); same rules as zigbee_set_led_switch().
+ */
+void zigbee_set_mute_switch(bool on);
 
 #ifdef __cplusplus
 }

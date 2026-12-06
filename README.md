@@ -8,7 +8,7 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 
 - **Several scenes**: random (no immediate repeat) or in order, each at its own frame rate
 - **Synced A/V**: video and audio start on one shared timestamp; late video frames are skipped, so they never drift apart
-- **Zigbee**: appears as an On/Off light "Ode to Bruce" (mWerks); ON plays a scene, OFF stops it, and it switches itself OFF when the scene ends. Two more switches: one restarts it into upload mode, one turns the LED off during playback
+- **Zigbee**: appears as an On/Off light "Ode to Bruce" (mWerks); ON plays a scene, OFF stops it, and it switches itself OFF when the scene ends. Three more switches: upload mode, LED during playback, and mute
 - **Upload mode**: a web page at `http://bruce.local` to add clips to the SD-card library and choose which ones the ornament plays
 - **Firmware updates over Wi-Fi** (OTA) from the same page, with automatic rollback if the new firmware doesn't start
 - **Playback from flash**: the active set is copied into a 4.69 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
@@ -84,7 +84,7 @@ tools/idf -p /dev/ttyACM0 flash monitor     # Ctrl+] leaves the monitor
 
 The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't connect: hold BOOT, tap RESET, release BOOT, retry. After changing `sdkconfig.defaults`, delete `sdkconfig` (it is generated).
 
-**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `r` LED during playback on/off, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
+**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `r` LED during playback on/off, `q` mute on/off, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
 
 ### Releases
 
@@ -112,9 +112,9 @@ esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0xd000 ota_data_initial.bi
 
 1. Put the coordinator in pairing mode (Zigbee2MQTT: *Permit join*).
 2. The ornament joins by itself; the LED blinks green 3 times.
-3. It appears as **Ode to Bruce** (manufacturer mWerks). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots.
+3. It appears as **Ode to Bruce** (manufacturer mWerks). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots. Endpoint 13 is the mute switch: **ON** mutes the audio (also saved).
 
-Zigbee2MQTT names the two switches after the endpoint numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload` and `state_led`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11 and 12, re-interview it as well.
+Zigbee2MQTT names the two switches after the endpoint numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload`, `state_led` and `state_mute`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11-13, re-interview it as well.
 
 Bluetooth is not used and is disabled to save flash and RAM. Wi-Fi only runs in upload mode, when Zigbee is off.
 
@@ -149,7 +149,7 @@ partitions.csv        app slot 1.56 MB | Zigbee | app slot 1.56 MB | media 4.69 
 
 ## Known limitations / TODO
 
-- **Zigbee2MQTT controls**: only play, upload mode and the LED. Random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported. The Z2M converter (`tools/z2m/ode_to_bruce.mjs`) has not been tested against a live Zigbee2MQTT yet.
+- **Zigbee2MQTT controls**: only play, upload mode, LED and mute. Random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported. The Z2M converter (`tools/z2m/ode_to_bruce.mjs`) has not been tested against a live Zigbee2MQTT yet.
 - **OTA has no authentication**: in upload mode anyone on the same network can install firmware (and clips). Upload mode only starts on request (BOOT button, console, Zigbee switch, or no clips), but anyone who controls the ornament in Zigbee2MQTT can make that request. Images are checked (chip, SHA-256, project name), not signed.
 - **App size is capped** at 1.56 MB per OTA slot (17 % free at the switch to OTA). Larger slots would mean moving the Zigbee partitions (re-pairing).
 - **Identify** cluster is present but gives no visible response.

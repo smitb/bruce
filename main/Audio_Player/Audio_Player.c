@@ -27,6 +27,7 @@ typedef struct {
 static atomic_bool s_playing;
 static atomic_bool s_stop;
 static atomic_uint s_volume = 100;
+static atomic_bool s_muted;
 
 static uint32_t rd_le32(const uint8_t *p)
 {
@@ -91,10 +92,10 @@ static esp_err_t parse_wav(const uint8_t *d, size_t n, play_args_t *out)
     return ESP_ERR_INVALID_SIZE;
 }
 
-/** Copy samples from flash into @p dst, applying the current volume. */
+/** Copy samples from flash into @p dst, applying the current volume (0 when muted). */
 static void scale_chunk(int16_t *dst, const int16_t *src, size_t count)
 {
-    uint32_t vol = atomic_load(&s_volume);
+    uint32_t vol = atomic_load(&s_muted) ? 0 : atomic_load(&s_volume);
     if (vol >= 100) {
         memcpy(dst, src, count * sizeof(int16_t));
         return;
@@ -276,4 +277,9 @@ bool audio_player_is_playing(void)
 void audio_player_set_volume(uint8_t percent)
 {
     atomic_store(&s_volume, percent > 100 ? 100 : percent);
+}
+
+void audio_player_set_mute(bool mute)
+{
+    atomic_store(&s_muted, mute);
 }

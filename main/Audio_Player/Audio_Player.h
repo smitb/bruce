@@ -44,3 +44,9 @@ bool audio_player_is_playing(void);
  */
 void audio_player_set_volume(uint8_t percent);
 
+/**
+ * @brief Mute or unmute (keeps the volume setting). Muted clips still play
+ * silently, so the clip length and A/V timing stay the same. Applies within ~1/4 s.
+ */
+void audio_player_set_mute(bool mute);
+
