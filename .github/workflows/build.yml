@@ -37,13 +37,14 @@ jobs:
           mkdir dist
           cp build/bootloader/bootloader.bin \
              build/partition_table/partition-table.bin \
+             build/ota_data_initial.bin \
              build/bruce.bin \
              build/flasher_args.json dist/
           # One image to write at 0x0 on a fresh board (bootloader + partition table + app).
           (cd build && esptool.py --chip esp32c6 merge_bin -o "../dist/bruce-${ver}-full.bin" @flash_args)
           (cd dist && sha256sum * > SHA256SUMS)
           app=$(stat -c %s build/bruce.bin)
-          echo "Version ${ver}: app ${app} bytes of $((0x190000)) (factory), $(( app * 100 / 0x190000 ))%" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Version ${ver}: app ${app} bytes of $((0x190000)) (OTA slot), $(( app * 100 / 0x190000 ))%" | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -72,11 +73,13 @@ jobs:
           body: |
             Firmware for the ESP32-C6 (8 MB flash). Clips are not included; load them in upload mode or with `tools/upload_media`.
 
-            **Fresh board** (also wipes NVS: Wi-Fi credentials, play mode; keeps Zigbee pairing and clips):
+            **Update over Wi-Fi** (keeps NVS, Zigbee pairing and clips): put the ornament in upload mode and install `bruce.bin` on its web page (Firmware update), or `tools/ornament firmware bruce.bin`.
+
+            **Fresh board, or coming from a version without OTA** (also wipes NVS: Wi-Fi credentials, play mode; keeps the Zigbee pairing; clips must be uploaded again after the switch to the OTA layout):
             ```
             esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x0 bruce-${{ github.ref_name }}-full.bin
             ```
-            **Update** (keeps NVS, Zigbee pairing and clips):
+            **Update over USB** (keeps NVS, Zigbee pairing and clips; boots the first app slot):
             ```
-            esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x10000 bruce.bin
+            esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0xd000 ota_data_initial.bin 0x10000 bruce.bin
             ```

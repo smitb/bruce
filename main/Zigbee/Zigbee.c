@@ -28,6 +28,10 @@ static atomic_bool s_zigbee_connected;
 // Application callbacks; both run in the Zigbee task and must return quickly.
 static zigbee_on_off_callback_t s_on_off_callback = NULL;
 static zigbee_status_callback_t s_status_callback = NULL;
+static zigbee_upload_callback_t s_upload_callback = NULL;
+static zigbee_led_callback_t s_led_callback = NULL;
+static bool s_led_initial = true;     // LED switch state at startup (set before zigbee_start)
+static atomic_bool s_registered;      // endpoints exist: attributes can be set
 
 static void notify_status(zigbee_status_t status)
 {
@@ -84,6 +88,25 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
                 ESP_LOGI(TAG, "Light set to %s", light_state ? "ON" : "OFF");
                 light_driver_set_power(light_state);
             }
+        }
+    } else if (message->info.dst_endpoint == ZIGBEE_UPLOAD_ENDPOINT &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ON_OFF &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+               message->attribute.data.value && *(bool *)message->attribute.data.value) {
+        ESP_LOGI(TAG, "Upload mode switch ON");
+        if (s_upload_callback != NULL) {
+            s_upload_callback();
+        }
+    } else if (message->info.dst_endpoint == ZIGBEE_LED_ENDPOINT &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ON_OFF &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+               message->attribute.data.value) {
+        bool on = *(bool *)message->attribute.data.value;
+        ESP_LOGI(TAG, "LED switch %s", on ? "ON" : "OFF");
+        if (s_led_callback != NULL) {
+            s_led_callback(on);
         }
     }
     return ret;
@@ -177,9 +200,11 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
 }
 
 /**
- * @brief Create the Zigbee endpoint cluster list for HA On/Off Light
+ * @brief Create the Zigbee cluster list for an on/off endpoint (Basic, Identify, On/Off)
+ *
+ * Used for all endpoints: the light (play), the upload mode switch and the LED switch.
  */
-static esp_zb_cluster_list_t *create_on_off_light_clusters(void)
+static esp_zb_cluster_list_t *create_on_off_clusters(bool on)
 {
     esp_zb_cluster_list_t *cluster_list = esp_zb_zcl_cluster_list_create();
 
@@ -208,7 +233,7 @@ static esp_zb_cluster_list_t *create_on_off_light_clusters(void)
 
     // On/Off cluster (the main cluster for controlling the light)
     esp_zb_on_off_cluster_cfg_t on_off_cfg = {
-        .on_off = ESP_ZB_ZCL_ON_OFF_ON_OFF_DEFAULT_VALUE,
+        .on_off = on,
     };
     esp_zb_attribute_list_t *on_off_cluster = esp_zb_on_off_cluster_create(&on_off_cfg);
     ESP_ERROR_CHECK(esp_zb_cluster_list_add_on_off_cluster(cluster_list, on_off_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE));
@@ -239,18 +264,36 @@ static void zigbee_task(void *pvParameters)
     // Create endpoint list
     esp_zb_ep_list_t *ep_list = esp_zb_ep_list_create();
 
-    // Create on/off light cluster list and add to endpoint
-    esp_zb_cluster_list_t *cluster_list = create_on_off_light_clusters();
-    esp_zb_endpoint_config_t endpoint_config = {
+    // Endpoint 10: the light (ON plays a clip)
+    esp_zb_endpoint_config_t light_config = {
         .endpoint = ZIGBEE_HA_LIGHT_ENDPOINT,
         .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
         .app_device_id = ESP_ZB_HA_ON_OFF_LIGHT_DEVICE_ID,
         .app_device_version = 0,
     };
-    esp_zb_ep_list_add_ep(ep_list, cluster_list, endpoint_config);
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(false), light_config);
+
+    // Endpoint 11: upload mode switch (ON restarts into Wi-Fi upload mode)
+    esp_zb_endpoint_config_t upload_config = {
+        .endpoint = ZIGBEE_UPLOAD_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_ON_OFF_OUTPUT_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(false), upload_config);
+
+    // Endpoint 12: LED switch (colour cycle during playback), starts in the saved state
+    esp_zb_endpoint_config_t led_config = {
+        .endpoint = ZIGBEE_LED_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_ON_OFF_OUTPUT_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_led_initial), led_config);
 
     // Register the device
     esp_zb_device_register(ep_list);
+    atomic_store(&s_registered, true);
 
     // Register the action handler callback
     esp_zb_core_action_handler_register(zb_action_handler);
@@ -323,26 +366,56 @@ void zigbee_register_on_off_callback(zigbee_on_off_callback_t callback)
     ESP_LOGI(TAG, "On/Off callback %s", callback ? "registered" : "unregistered");
 }
 
+void zigbee_register_upload_callback(zigbee_upload_callback_t callback)
+{
+    s_upload_callback = callback;
+}
+
+void zigbee_register_led_callback(zigbee_led_callback_t callback)
+{
+    s_led_callback = callback;
+}
+
 void zigbee_register_status_callback(zigbee_status_callback_t callback)
 {
     s_status_callback = callback;
 }
 
-void zigbee_set_on_off(bool on)
+/** Set an endpoint's on/off attribute from an application task (reported if the coordinator configured reporting). */
+static void set_on_off_attr(uint8_t endpoint, bool on)
 {
-    atomic_store(&s_light_on, on);
     // Called from application tasks: the stack must be locked for any esp_zb_* call.
     if (!esp_zb_lock_acquire(pdMS_TO_TICKS(1000))) {
-        ESP_LOGW(TAG, "Zigbee stack busy, on/off attribute not updated");
+        ESP_LOGW(TAG, "Zigbee stack busy, on/off attribute of endpoint %u not updated", endpoint);
         return;
     }
     esp_zb_zcl_status_t status = esp_zb_zcl_set_attribute_val(
-        ZIGBEE_HA_LIGHT_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+        endpoint, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
         ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &on, false);
     esp_zb_lock_release();
     if (status != ESP_ZB_ZCL_STATUS_SUCCESS) {
-        ESP_LOGW(TAG, "Failed to update on/off attribute: %d", status);
+        ESP_LOGW(TAG, "Failed to update on/off attribute of endpoint %u: %d", endpoint, status);
     } else {
-        ESP_LOGI(TAG, "Switch state set to %s", on ? "ON" : "OFF");
+        ESP_LOGI(TAG, "Endpoint %u set to %s", endpoint, on ? "ON" : "OFF");
     }
+}
+
+void zigbee_set_on_off(bool on)
+{
+    atomic_store(&s_light_on, on);
+    set_on_off_attr(ZIGBEE_HA_LIGHT_ENDPOINT, on);
+}
+
+void zigbee_set_upload_switch(bool on)
+{
+    set_on_off_attr(ZIGBEE_UPLOAD_ENDPOINT, on);
+}
+
+void zigbee_set_led_switch(bool on)
+{
+    if (!atomic_load(&s_registered)) {
+        s_led_initial = on;   // endpoint not created yet: start with this state
+        return;
+    }
+    set_on_off_attr(ZIGBEE_LED_ENDPOINT, on);
 }

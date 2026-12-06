@@ -88,6 +88,16 @@
       <label for="pass">Password</label><input type="password" id="pass">
       <div class="row" style="margin-top:10px"><button id="savewifi">Save and restart</button></div>
     </details>
+    <details style="margin-top:12px">
+      <summary>Firmware update</summary>
+      <p class="hint">Running <span id="fwver">…</span>. Choose <code>bruce.bin</code> (from a GitHub Release or <code>build/</code>). The ornament restarts on the new firmware and goes back to the old one if it fails to start.</p>
+      <div class="row">
+        <label class="file" for="fwfile" style="margin:0">Choose bruce.bin…</label>
+        <input type="file" id="fwfile" accept=".bin">
+      </div>
+      <div class="meter" id="fwbar" hidden><div></div></div>
+      <div class="msg" id="fwmsg"></div>
+    </details>
   </section>
 </main>
 <script>
@@ -113,6 +123,7 @@ async function refresh() {
   info = await api('/api/info');
   library = (await api('/api/library')).clips;
   const active = new Set(info.flash.clips.map(c => c.name));
+  $('fwver').textContent = `${info.firmware} (${info.slot})`;
   $('status').textContent = `${info.flash.clips.length} clip(s) on the ornament · ` +
       `SD card ${info.sd.mounted ? mb(info.sd.free) + ' free' : 'not found'} · ${info.wifi}`;
   const rows = library.map(c => `<tr>
@@ -206,6 +217,28 @@ $('savewifi').onclick = async () => {
   if (!ssid) return;
   await api('/api/wifi', {method: 'POST', body: JSON.stringify({ssid, password: $('pass').value})}).catch(() => {});
   document.body.innerHTML = `<main><h1>Restarting</h1><p class="sub">The ornament now tries to join “${esc(ssid)}”. Reconnect to that network and open http://bruce.local</p></main>`;
+};
+
+$('fwfile').onchange = e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f || !confirm(`Install ${f.name} on the ornament?`)) return;
+  busy = true; budget(); $('fwbar').hidden = false;
+  msg($('fwmsg'), `Sending ${f.name}…`);
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/firmware');
+  x.upload.onprogress = ev => { $('fwbar').firstElementChild.style.width = (100 * ev.loaded / ev.total) + '%'; };
+  x.onload = () => {
+    if (x.status < 300) {
+      const v = JSON.parse(x.responseText).version;
+      document.body.innerHTML = `<main><h1>Restarting</h1><p class="sub">Firmware ${esc(v)} installed. The ornament restarts and rejoins Zigbee. You can close this page.</p></main>`;
+    } else {
+      msg($('fwmsg'), x.responseText || x.statusText, 'err');
+      busy = false; budget(); $('fwbar').hidden = true;
+    }
+  };
+  x.onerror = () => { msg($('fwmsg'), 'connection lost', 'err'); busy = false; budget(); $('fwbar').hidden = true; };
+  x.send(f);
 };
 
 refresh().catch(err => { $('status').textContent = 'Cannot reach the ornament: ' + err.message; });

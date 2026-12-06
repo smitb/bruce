@@ -2,7 +2,11 @@
 
 A Zigbee Home Automation (HA) On/Off Light, running as an End Device on the ESP32-C6's native 802.15.4 radio. **ON** plays one clip from flash, picked at random or in order. **OFF** stops it. When the clip ends, the ornament switches itself back OFF.
 
-This module only reports On/Off commands and network events to `main.c` through callbacks. It never touches the players or the LED.
+A second endpoint is an On/Off Output, the **upload mode switch**. **ON** restarts the ornament into upload mode (Wi-Fi), for example to install a firmware update without touching it.
+
+A third endpoint, also an On/Off Output, is the **LED switch**. It turns the RGB colour cycle during playback on or off. `main.c` saves the setting in NVS (`bruce/led`), and the endpoint starts in that state after a reboot.
+
+This module only reports On/Off commands, upload mode requests and network events to `main.c` through callbacks. It never touches the players or the LED.
 
 ## How it works
 
@@ -19,36 +23,42 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Property | Value |
 |----------|-------|
 | Profile | Home Automation (0x0104) |
-| Device Type | On/Off Light (0x0100) |
-| Endpoint | 10 |
+| Endpoint 10 | On/Off Light (0x0100): playback |
+| Endpoint 11 | On/Off Output (0x0002): upload mode switch |
+| Endpoint 12 | On/Off Output (0x0002): LED switch |
 | Manufacturer | mWerks |
 | Model | Ode to Bruce |
+
+All endpoints have the same clusters:
 
 | Cluster | Role | Description |
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
 | Identify (0x0003) | Server | Present, but gives no visible response |
-| On/Off (0x0006) | Server | Playback trigger |
+| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) |
 
 ## Behaviour
 
 | Zigbee Command | Action |
 |----------------|--------|
-| ON | Play one clip (random or sequential) with the LED cycling colours |
-| OFF | Stop playback |
+| ON (endpoint 10) | Play one clip (random or sequential) with the LED cycling colours |
+| OFF (endpoint 10) | Stop playback |
+| ON (endpoint 11) | Stop playback, report both switches OFF, restart into upload mode after 1 s. Zigbee is off until upload mode ends (*Done*, 10 idle minutes, or a firmware install) |
+| OFF (endpoint 11) | Nothing |
+| ON / OFF (endpoint 12) | Colour cycle during playback on / off, saved; takes effect immediately, also mid-clip. Status blinks and the upload mode blue are not affected |
 
 | Event | LED |
 |-------|-----|
 | Network joined | 3x green blink |
 | Rejoined after reboot | 2x quick green blink |
 | ON but no clips in flash | 3x red blink, switch goes back OFF |
-| Playback | colour cycling |
+| Playback | colour cycling (off with the LED switch) |
 | Upload mode | dim blue |
 | Idle | off |
 
 ## Home Assistant / Zigbee2MQTT
 
-The device shows up as an on/off **light**. Toggle it to play a clip, or use it in automations. The entity name depends on your setup. For example:
+The device shows up as an on/off **light** plus two **switches** (upload mode, LED). Zigbee2MQTT names them after the endpoints; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload` and `state_led` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
@@ -81,8 +91,12 @@ This also wipes the clips in flash, so write them again afterwards from upload m
 | `zigbee_init()` | Set up the stack as an End Device. Call once, before `zigbee_start()`. |
 | `zigbee_start()` | Start the Zigbee task, which joins or rejoins a network. |
 | `zigbee_register_on_off_callback(cb)` | Called (in the Zigbee task) when an ON/OFF command arrives. `main.c` posts a PLAY/STOP event. |
+| `zigbee_register_upload_callback(cb)` | Called (in the Zigbee task) on ON on endpoint 11. `main.c` posts an upload mode event. |
+| `zigbee_register_led_callback(cb)` | Called (in the Zigbee task) on ON/OFF on endpoint 12. `main.c` posts an LED event. |
 | `zigbee_register_status_callback(cb)` | Network events (joined, rejoined, left) for LED feedback. |
 | `zigbee_set_on_off(on)` | Set and report the On/Off state from any task (takes the Zigbee lock). Used for console play and when playback ends, is stopped or fails. |
+| `zigbee_set_upload_switch(on)` | The same for endpoint 11; `main.c` reports OFF before restarting into upload mode. |
+| `zigbee_set_led_switch(on)` | Endpoint 12. Before `zigbee_start()` it sets the starting state (the saved setting); after that it sets and reports it (console `r`). |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
 | `zigbee_factory_reset()` | Erase the Zigbee network settings and restart. |
 

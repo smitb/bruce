@@ -25,11 +25,32 @@ extern "C" {
 #define ZIGBEE_HA_LIGHT_ENDPOINT 10
 
 /**
+ * @brief Zigbee endpoint for the "upload mode" switch (HA On/Off Output)
+ *
+ * ON restarts the ornament into upload mode (Wi-Fi), e.g. for a firmware
+ * update from Zigbee2MQTT without touching it.
+ */
+#define ZIGBEE_UPLOAD_ENDPOINT 11
+
+/**
+ * @brief Zigbee endpoint for the LED switch (HA On/Off Output)
+ *
+ * ON/OFF enables/disables the RGB colour cycle during playback (saved by main.c).
+ */
+#define ZIGBEE_LED_ENDPOINT 12
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
  */
 typedef void (*zigbee_on_off_callback_t)(bool on);
+
+/** Callback for ON on the upload mode endpoint (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_upload_callback_t)(void);
+
+/** Callback for the LED switch (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_led_callback_t)(bool on);
 
 /** Network events for user feedback (e.g. LED blinks). */
 typedef enum {
@@ -95,6 +116,16 @@ void zigbee_factory_reset(void);
 void zigbee_register_on_off_callback(zigbee_on_off_callback_t callback);
 
 /**
+ * @brief Register a callback for ON on the upload mode endpoint
+ */
+void zigbee_register_upload_callback(zigbee_upload_callback_t callback);
+
+/**
+ * @brief Register a callback for the LED switch
+ */
+void zigbee_register_led_callback(zigbee_led_callback_t callback);
+
+/**
  * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
  */
 void zigbee_register_status_callback(zigbee_status_callback_t callback);
@@ -109,6 +140,22 @@ void zigbee_register_status_callback(zigbee_status_callback_t callback);
  * @param on true for ON, false for OFF
  */
 void zigbee_set_on_off(bool on);
+
+/**
+ * @brief Set the upload mode switch and report it (any task; takes the stack lock).
+ *
+ * main.c reports OFF just before restarting into upload mode, so the
+ * coordinator doesn't keep showing it ON.
+ */
+void zigbee_set_upload_switch(bool on);
+
+/**
+ * @brief Set the LED switch state.
+ *
+ * Before zigbee_start(): sets the state the endpoint starts with (the saved
+ * setting). After: sets and reports it like zigbee_set_on_off() (any task).
+ */
+void zigbee_set_led_switch(bool on);
 
 #ifdef __cplusplus
 }
