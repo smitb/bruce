@@ -47,6 +47,31 @@ extern "C" {
 #define ZIGBEE_MUTE_ENDPOINT 13
 
 /**
+ * @brief Zigbee endpoint for the volume (Analog Output, present value 0-100 %)
+ *
+ * Saved by main.c.
+ */
+#define ZIGBEE_VOLUME_ENDPOINT 14
+
+/**
+ * @brief Zigbee endpoint for clip selection (Analog Output)
+ *
+ * Writing N (1..clip count) plays clip N. The device reports the number of
+ * the clip that is playing, and 0 when idle.
+ */
+#define ZIGBEE_CLIP_ENDPOINT 15
+
+/**
+ * @brief Zigbee endpoint for the shuffle switch (HA On/Off Output)
+ *
+ * ON = random order, OFF = sequential (saved by main.c).
+ */
+#define ZIGBEE_SHUFFLE_ENDPOINT 16
+
+/** Highest clip number endpoint 15 accepts (STORE_MAX_CLIPS). */
+#define ZIGBEE_CLIP_MAX 63
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
@@ -61,6 +86,15 @@ typedef void (*zigbee_led_callback_t)(bool on);
 
 /** Callback for the mute switch, @p on = muted (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_mute_callback_t)(bool on);
+
+/** Callback for a written volume, 0-100 (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_volume_callback_t)(int percent);
+
+/** Callback for a written clip number, 1-based (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_clip_callback_t)(int number);
+
+/** Callback for the shuffle switch, @p on = random (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_shuffle_callback_t)(bool on);
 
 /** Network events for user feedback (e.g. LED blinks). */
 typedef enum {
@@ -140,6 +174,15 @@ void zigbee_register_led_callback(zigbee_led_callback_t callback);
  */
 void zigbee_register_mute_callback(zigbee_mute_callback_t callback);
 
+/** @brief Register a callback for a volume written to endpoint 14 */
+void zigbee_register_volume_callback(zigbee_volume_callback_t callback);
+
+/** @brief Register a callback for a clip number written to endpoint 15 */
+void zigbee_register_clip_callback(zigbee_clip_callback_t callback);
+
+/** @brief Register a callback for the shuffle switch (endpoint 16) */
+void zigbee_register_shuffle_callback(zigbee_shuffle_callback_t callback);
+
 /**
  * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
  */
@@ -176,6 +219,21 @@ void zigbee_set_led_switch(bool on);
  * @brief Set the mute switch state (ON = muted); same rules as zigbee_set_led_switch().
  */
 void zigbee_set_mute_switch(bool on);
+
+/**
+ * @brief Set the volume, 0-100 (endpoint 14); same rules as zigbee_set_led_switch().
+ */
+void zigbee_set_volume(int percent);
+
+/**
+ * @brief Report the clip that is playing, 1-based, or 0 when idle (endpoint 15, any task).
+ */
+void zigbee_set_clip(int number);
+
+/**
+ * @brief Set the shuffle switch (ON = random, endpoint 16); same rules as zigbee_set_led_switch().
+ */
+void zigbee_set_shuffle_switch(bool on);
 
 #ifdef __cplusplus
 }

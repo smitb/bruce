@@ -8,6 +8,8 @@ A third endpoint, also an On/Off Output, is the **LED switch**. It turns the RGB
 
 A fourth endpoint, also an On/Off Output, is the **mute switch**: **ON** mutes the audio, **OFF** unmutes it. Saved in the same way (`bruce/mute`). Muted clips still play, silently, with the same length.
 
+Endpoints 14 and 15 are Analog Outputs (number entities). **14 is the volume**, 0-100 %, saved as `bruce/vol`. **15 is the clip number**: writing N (1 up to the number of clips) plays clip N, also mid-clip (the current one stops) and also when the play switch is OFF (it turns ON). While a clip plays it holds that clip's number, and 0 when idle. Endpoint 16 is an On/Off Output, the **shuffle switch**: ON plays clips in random order, OFF in order (`bruce/mode`).
+
 This module only reports On/Off commands, upload mode requests and network events to `main.c` through callbacks. It never touches the players or the LED.
 
 ## How it works
@@ -29,16 +31,20 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Endpoint 11 | On/Off Output (0x0002): upload mode switch |
 | Endpoint 12 | On/Off Output (0x0002): LED switch |
 | Endpoint 13 | On/Off Output (0x0002): mute switch |
+| Endpoint 14 | Custom (0xFFF2) with Analog Output: volume |
+| Endpoint 15 | Custom (0xFFF2) with Analog Output: clip number |
+| Endpoint 16 | On/Off Output (0x0002): shuffle switch |
 | Manufacturer | mWerks |
 | Model | Ode to Bruce |
 
-All endpoints have the same clusters:
+Every endpoint has these clusters, plus On/Off or Analog Output:
 
 | Cluster | Role | Description |
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
 | Identify (0x0003) | Server | Present, but gives no visible response |
-| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) |
+| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / shuffle (16) |
+| Analog Output (0x000D) | Server | Present value (0x0055, single float): volume (14) / clip number (15); min/max and description attributes set |
 
 ## Behaviour
 
@@ -50,6 +56,9 @@ All endpoints have the same clusters:
 | OFF (endpoint 11) | Nothing |
 | ON / OFF (endpoint 12) | Colour cycle during playback on / off, saved; takes effect immediately, also mid-clip. Status blinks and the upload mode blue are not affected |
 | ON / OFF (endpoint 13) | Mute / unmute, saved; takes effect within ¼ s, also mid-clip. The volume setting is kept |
+| Write present value (endpoint 14) | Volume 0-100 %, saved; takes effect within ¼ s, also mid-clip. Console `0`-`9`/`f` changes are reported back |
+| Write present value N (endpoint 15) | Play clip N (stops the current clip first) and report ON; a number without a clip gives 3 red blinks. In sequential mode the next ON continues after N |
+| ON / OFF (endpoint 16) | Random / sequential order, saved. Console `m` changes are reported back |
 
 | Event | LED |
 |-------|-----|
@@ -62,7 +71,7 @@ All endpoints have the same clusters:
 
 ## Home Assistant / Zigbee2MQTT
 
-The device shows up as an on/off **light** plus three **switches** (upload mode, LED, mute). Zigbee2MQTT names them after the endpoints; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led` and `state_mute` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
+The device shows up as an on/off **light**, four **switches** (upload mode, LED, mute, shuffle) and two **numbers** (volume, clip). Zigbee2MQTT names the switches after the endpoints and has no converter for the Analog Output numbers; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led`, `state_mute`, `state_shuffle`, `volume` and `clip` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
@@ -103,6 +112,9 @@ This also wipes the clips in flash, so write them again afterwards from upload m
 | `zigbee_set_upload_switch(on)` | The same for endpoint 11; `main.c` reports OFF before restarting into upload mode. |
 | `zigbee_set_led_switch(on)` | Endpoint 12. Before `zigbee_start()` it sets the starting state (the saved setting); after that it sets and reports it (console `r`). |
 | `zigbee_set_mute_switch(on)` | The same for endpoint 13 (console `q`). |
+| `zigbee_register_volume_callback(cb)`, `zigbee_register_clip_callback(cb)`, `zigbee_register_shuffle_callback(cb)` | Called (in the Zigbee task) when endpoint 14/15 is written or 16 switched. `main.c` posts an event with the value. |
+| `zigbee_set_volume(percent)`, `zigbee_set_shuffle_switch(on)` | Like `zigbee_set_led_switch()`, for endpoints 14 and 16. |
+| `zigbee_set_clip(number)` | Report the playing clip (1-based), or 0 when idle (endpoint 15). |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
 | `zigbee_factory_reset()` | Erase the Zigbee network settings and restart. |
 
