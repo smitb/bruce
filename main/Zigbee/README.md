@@ -10,6 +10,10 @@ A fourth endpoint, also an On/Off Output, is the **mute switch**: **ON** mutes t
 
 Endpoints 14 and 15 are Analog Outputs (number entities). **14 is the volume**, 0-100 %, saved as `bruce/vol`. **15 is the clip number**: writing N (1 up to the number of clips) plays clip N, also mid-clip (the current one stops) and also when the play switch is OFF (it turns ON). While a clip plays it holds that clip's number, and 0 when idle. Endpoint 16 is an On/Off Output, the **shuffle switch**: ON plays clips in random order, OFF in order (`bruce/mode`).
 
+Endpoint 17, also an On/Off Output, is the **countdown switch**: **ON** shows the Christmas countdown on the screen while idle (`bruce/idle`, see `main/Idle_Screen/`).
+
+**Time**: endpoint 10 also has a Time cluster *client*. After joining or rejoining, the module reads `Time` and `LocalTime` from the coordinator (address 0x0000, endpoint 1), sets the system clock (UTC) and keeps the local offset; it repeats that every 6 hours (every minute until the first answer). Zigbee2MQTT answers these reads itself. `zigbee_get_local_time()` returns the local time, or false until the first answer.
+
 This module only reports On/Off commands, upload mode requests and network events to `main.c` through callbacks. It never touches the players or the LED.
 
 ## How it works
@@ -34,6 +38,7 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Endpoint 14 | Custom (0xFFF2) with Analog Output: volume |
 | Endpoint 15 | Custom (0xFFF2) with Analog Output: clip number |
 | Endpoint 16 | On/Off Output (0x0002): shuffle switch |
+| Endpoint 17 | On/Off Output (0x0002): countdown switch |
 | Manufacturer | mWerks |
 | Model | Ode to Bruce |
 
@@ -43,8 +48,9 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
 | Identify (0x0003) | Server | The LED blinks white while identifying (any endpoint) |
-| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / shuffle (16) |
+| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / shuffle (16) / countdown (17) |
 | Analog Output (0x000D) | Server | Present value (0x0055, single float): volume (14) / clip number (15); min/max and description attributes set |
+| Time (0x000A) | Client | Endpoint 10 only: reads the clock from the coordinator |
 
 ## Behaviour
 
@@ -59,6 +65,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 | Write present value (endpoint 14) | Volume 0-100 %, saved; takes effect within ¼ s, also mid-clip. Console `0`-`9`/`f` changes are reported back |
 | Write present value N (endpoint 15) | Play clip N (stops the current clip first) and report ON; a number without a clip gives 3 red blinks. In sequential mode the next ON continues after N |
 | ON / OFF (endpoint 16) | Random / sequential order, saved. Console `m` changes are reported back |
+| ON / OFF (endpoint 17) | Christmas countdown on the idle screen on / off, saved (after the clip, if one plays) |
 
 | Event | LED |
 |-------|-----|
@@ -73,7 +80,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 
 ## Home Assistant / Zigbee2MQTT
 
-The device shows up as an on/off **light**, four **switches** (upload mode, LED, mute, shuffle) and two **numbers** (volume, clip). Zigbee2MQTT names the switches after the endpoints and has no converter for the Analog Output numbers; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led`, `state_mute`, `state_shuffle`, `volume` and `clip` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
+The device shows up as an on/off **light**, five **switches** (upload mode, LED, mute, shuffle, countdown) and two **numbers** (volume, clip). Zigbee2MQTT names the switches after the endpoints and has no converter for the Analog Output numbers; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led`, `state_mute`, `state_shuffle`, `state_countdown`, `volume` and `clip` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
@@ -118,6 +125,9 @@ tools/idf -p /dev/ttyACM0 flash
 | `zigbee_register_volume_callback(cb)`, `zigbee_register_clip_callback(cb)`, `zigbee_register_shuffle_callback(cb)` | Called (in the Zigbee task) when endpoint 14/15 is written or 16 switched. `main.c` posts an event with the value. |
 | `zigbee_set_volume(percent)`, `zigbee_set_shuffle_switch(on)` | Like `zigbee_set_led_switch()`, for endpoints 14 and 16. |
 | `zigbee_set_clip(number)` | Report the playing clip (1-based), or 0 when idle (endpoint 15). |
+| `zigbee_register_countdown_callback(cb)`, `zigbee_set_countdown_switch(on)` | The same for endpoint 17 (console `c`). |
+| `zigbee_register_time_callback(cb)` | Called (in the Zigbee task) after the clock was set from the coordinator. `main.c` updates the idle screen. |
+| `zigbee_get_local_time(&t)` | Local time (seconds since 1970, split it with `gmtime_r()`), false until the first time sync. |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
 | `zigbee_factory_reset()` | Erase the Zigbee network settings and restart (any task; takes the lock). `main.c` calls it after BOOT is held 10 s, after `firmware_confirm()`. |
 

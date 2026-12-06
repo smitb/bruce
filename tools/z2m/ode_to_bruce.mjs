@@ -9,6 +9,7 @@
 //   volume         (endpoint 14)  0-100 % (saved)
 //   clip           (endpoint 15)  set N to play clip N; shows the playing clip, 0 when idle
 //   state_shuffle  (endpoint 16)  ON = random order, OFF = in order (saved)
+//   state_countdown (endpoint 17)  Christmas countdown on the idle screen on/off (saved)
 //
 // Install: copy to <z2m data>/external_converters/, restart Zigbee2MQTT, and
 // re-interview the ornament (Device > Interview) so it picks up new endpoints.
@@ -69,8 +70,8 @@ export default {
     vendor: 'mWerks',
     description: 'Christmas ornament that plays a video clip when switched on',
     extend: [
-        m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16}}),
-        m.onOff({endpointNames: ['play', 'upload', 'led', 'mute', 'shuffle'], powerOnBehavior: false}),
+        m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16, countdown: 17}}),
+        m.onOff({endpointNames: ['play', 'upload', 'led', 'mute', 'shuffle', 'countdown'], powerOnBehavior: false}),
         analogNumbers(),
     ],
 };

@@ -17,6 +17,9 @@
 /** Allocate the canvas (110 KB) and switch the panel and backlight on. */
 esp_err_t lcd_canvas_init(void);
 
+/** Free the frame buffer (110 KB). The picture stays on the panel; lcd_canvas_init() allocates it again. */
+void lcd_canvas_deinit(void);
+
 void lcd_canvas_fill(uint16_t color);
 void lcd_fill_rect(int x, int y, int w, int h, uint16_t color);
 

@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "Idle_Screen.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "Audio_Player.h"
@@ -52,6 +53,10 @@ typedef enum {
     EVT_BTN_UPLOAD_ARMED,   // BOOT held 3 s: release now for upload mode (LED blue)
     EVT_BTN_RESET_ARMED,    // BOOT held 10 s: release now for a Zigbee reset (LED red)
     EVT_FACTORY_RESET,      // BOOT released after 10 s
+    EVT_COUNTDOWN_ON,   // Zigbee countdown switch: idle screen on/off
+    EVT_COUNTDOWN_OFF,
+    EVT_COUNTDOWN_TOGGLE,   // console 'c'
+    EVT_TIME_SYNCED,    // clock set from the coordinator: idle screen can show
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
     EVT_LIB_EXPORT,
@@ -87,6 +92,14 @@ static void post_event_arg(app_event_t evt, int arg)
     }
 }
 static bool s_identify = false;     // Zigbee Identify running: blink white when idle
+static bool s_countdown = true;     // Christmas countdown on the idle screen
+
+// Idle screen: shown from IDLE_SCREEN_FROM_H to IDLE_SCREEN_UNTIL_H local time,
+// re-checked every minute (new day, night).
+#define IDLE_SCREEN_FROM_H  7
+#define IDLE_SCREEN_UNTIL_H 23
+#define IDLE_CHECK_MS       (60 * 1000)
+static int s_screen_day = -1;       // day the idle screen shows, -1 = screen off
 
 static void post_event(app_event_t evt)
 {
@@ -123,15 +136,17 @@ static void load_selection(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100;
+        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100, idle = 1;
         uint16_t next = 0;
         nvs_get_u8(h, "mode", &mode);
         nvs_get_u16(h, "next", &next);
         nvs_get_u8(h, "led", &led);
         nvs_get_u8(h, "mute", &mute);
         nvs_get_u8(h, "vol", &vol);
+        nvs_get_u8(h, "idle", &idle);
         nvs_close(h);
         s_volume = vol > 100 ? 100 : vol;
+        s_countdown = idle != 0;
         s_play_mode = mode == PLAY_SEQUENTIAL ? PLAY_SEQUENTIAL : PLAY_RANDOM;
         s_next_clip = next;
         s_led_enabled = led != 0;
@@ -148,6 +163,7 @@ static void save_selection(void)
         nvs_set_u8(h, "led", s_led_enabled);
         nvs_set_u8(h, "mute", s_muted);
         nvs_set_u8(h, "vol", s_volume);
+        nvs_set_u8(h, "idle", s_countdown);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -215,6 +231,49 @@ static void factory_reset(void)
     Set_RGB(255, 0, 0);
     vTaskDelay(pdMS_TO_TICKS(500));
     zigbee_factory_reset();
+}
+
+/** Switch the idle screen off (before a clip, the SD card, or when it is disabled). */
+static void idle_screen_off(void)
+{
+    if (s_screen_day >= 0) {
+        idle_screen_hide();
+        s_screen_day = -1;
+    }
+}
+
+/** Show, redraw (new day) or hide the idle countdown as needed (playback task only). */
+static void update_idle_screen(void)
+{
+    time_t now;
+    struct tm t;
+    bool want = s_countdown && zigbee_get_local_time(&now);
+    if (want) {
+        gmtime_r(&now, &t);   // already local time
+        want = t.tm_hour >= IDLE_SCREEN_FROM_H && t.tm_hour < IDLE_SCREEN_UNTIL_H;
+    }
+    if (!want) {
+        idle_screen_off();
+        return;
+    }
+    int day = t.tm_year * 400 + t.tm_yday;
+    if (day != s_screen_day && idle_screen_show(&t) == ESP_OK) {
+        s_screen_day = day;   // on failure (no memory) it tries again next minute
+    }
+}
+
+/** Countdown switch events (playback task only), like led_event(). */
+static void countdown_event(app_event_t evt)
+{
+    bool on = evt == EVT_COUNTDOWN_TOGGLE ? !s_countdown : evt == EVT_COUNTDOWN_ON;
+    if (evt == EVT_COUNTDOWN_TOGGLE) {
+        zigbee_set_countdown_switch(on);
+    }
+    if (on != s_countdown) {
+        s_countdown = on;
+        save_selection();
+    }
+    ESP_LOGI(TAG, "Countdown on the idle screen %s", on ? "on" : "off");
 }
 
 /** Pick the clip for the next ON (random without immediate repeat, or in order). */
@@ -316,6 +375,9 @@ static bool play_clip(const media_clip_t *clip)
                 s_requested_clip = msg.arg;
                 return false;
             }
+            if (evt == EVT_COUNTDOWN_ON || evt == EVT_COUNTDOWN_OFF || evt == EVT_COUNTDOWN_TOGGLE) {
+                countdown_event(evt);   // takes effect after the clip
+            }
             // Other requests (LED blinks, console L/E/A) are dropped while playing.
         }
         if (s_led_enabled && clip->colors) {
@@ -400,6 +462,8 @@ static void library_command(app_event_t evt)
  */
 static void run_playback(int index)
 {
+    // The video takes the panel (and the heap the idle screen briefly used)
+    idle_screen_off();
     while (1) {
         const media_clip_t *clip = NULL;
         if (index < 0) {
@@ -445,14 +509,20 @@ static void playback_task(void *arg)
     app_msg_t msg;
     bool identify_lit = false;
     while (1) {
-        if (!xQueueReceive(s_events, &msg, s_identify ? pdMS_TO_TICKS(IDENTIFY_BLINK_MS) : portMAX_DELAY)) {
-            // Identify running and nothing else to do: blink white
-            identify_lit = !identify_lit;
-            if (identify_lit) {
-                Set_RGB(255, 255, 255);
-            } else {
-                RGB_Off();
+        // Wake while idle to blink for Identify, and every minute while the
+        // countdown is on (new day, night)
+        TickType_t wait = s_identify ? pdMS_TO_TICKS(IDENTIFY_BLINK_MS)
+                        : s_countdown ? pdMS_TO_TICKS(IDLE_CHECK_MS) : portMAX_DELAY;
+        if (!xQueueReceive(s_events, &msg, wait)) {
+            if (s_identify) {
+                identify_lit = !identify_lit;
+                if (identify_lit) {
+                    Set_RGB(255, 255, 255);
+                } else {
+                    RGB_Off();
+                }
             }
+            update_idle_screen();
             continue;
         }
         app_event_t evt = msg.type;
@@ -515,7 +585,15 @@ static void playback_task(void *arg)
         case EVT_FACTORY_RESET:
             factory_reset();   // does not return
             break;
+        case EVT_COUNTDOWN_ON:
+        case EVT_COUNTDOWN_OFF:
+        case EVT_COUNTDOWN_TOGGLE:
+            countdown_event(evt);
+            break;
+        case EVT_TIME_SYNCED:
+            break;   // the update below shows the countdown
         }
+        update_idle_screen();
     }
 }
 
@@ -555,6 +633,16 @@ static void on_zigbee_shuffle(bool on)
     post_event_arg(EVT_SHUFFLE, on);
 }
 
+static void on_zigbee_countdown(bool on)
+{
+    post_event(on ? EVT_COUNTDOWN_ON : EVT_COUNTDOWN_OFF);
+}
+
+static void on_zigbee_time(void)
+{
+    post_event(EVT_TIME_SYNCED);
+}
+
 static void fw_confirm_timer(void *arg)
 {
     post_event(EVT_FW_CONFIRM);
@@ -579,7 +667,7 @@ static void on_zigbee_status(zigbee_status_t status)
  * can be tested from a laptop without a coordinator (see tools/devlog.py):
  *   p = play, s = stop, m = toggle random/sequential,
  *   0-9 = volume 0-90 %, f = volume 100 %, r = LED during playback on/off,
- *   q = mute on/off,
+ *   q = mute on/off, c = Christmas countdown on the idle screen on/off,
  *   L = list SD library, E = export flash clips to SD, A = activate whole SD library,
  *   U = restart into upload mode, N = leave upload mode
  */
@@ -591,7 +679,7 @@ static void console_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, r = LED, q = mute, "
+    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, r = LED, q = mute, c = countdown, "
                   "U/N = upload mode on/off, L/E/A = SD library list/export/activate");
     uint8_t c;
     while (1) {
@@ -615,6 +703,8 @@ static void console_task(void *arg)
             post_event(EVT_LED_TOGGLE);
         } else if (c == 'q') {
             post_event(EVT_MUTE_TOGGLE);
+        } else if (c == 'c') {
+            post_event(EVT_COUNTDOWN_TOGGLE);
         } else if (c == 'm') {
             post_event_arg(EVT_SHUFFLE, -1);
         } else if (c == 'f' || (c >= '0' && c <= '9')) {
@@ -698,6 +788,7 @@ void app_main(void)
     zigbee_set_mute_switch(s_muted);
     zigbee_set_volume(s_volume);
     zigbee_set_shuffle_switch(s_play_mode == PLAY_RANDOM);
+    zigbee_set_countdown_switch(s_countdown);
 
     // Callbacks first, so no Zigbee event is missed during the rest of startup.
     zigbee_register_on_off_callback(on_zigbee_on_off);
@@ -708,6 +799,8 @@ void app_main(void)
     zigbee_register_clip_callback(on_zigbee_clip);
     zigbee_register_shuffle_callback(on_zigbee_shuffle);
     zigbee_register_identify_callback(on_zigbee_identify);
+    zigbee_register_countdown_callback(on_zigbee_countdown);
+    zigbee_register_time_callback(on_zigbee_time);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
     if (ret == ESP_OK) {

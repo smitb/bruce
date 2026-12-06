@@ -12,6 +12,8 @@
 #include "Zigbee.h"
 
 #include <stdatomic.h>
+#include <string.h>
+#include <sys/time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -39,6 +41,17 @@ static zigbee_clip_callback_t s_clip_callback = NULL;
 static zigbee_shuffle_callback_t s_shuffle_callback = NULL;
 static float s_volume_initial = 100;  // volume at startup (set before zigbee_start)
 static bool s_shuffle_initial = true; // shuffle switch state at startup (set before zigbee_start)
+static zigbee_countdown_callback_t s_countdown_callback = NULL;
+static zigbee_time_callback_t s_time_callback = NULL;
+static bool s_countdown_initial = true;   // countdown switch state at startup (set before zigbee_start)
+
+// Time sync with the coordinator (Time cluster client on the light endpoint)
+#define TIME_COORDINATOR_ENDPOINT 1
+#define TIME_SYNC_INTERVAL_MS (6UL * 60 * 60 * 1000)
+#define TIME_RETRY_MS         (60UL * 1000)
+#define ZIGBEE_EPOCH_OFFSET   946684800   // 2000-01-01 in Unix time
+static atomic_bool s_time_valid;
+static atomic_int s_local_offset;         // LocalTime - UTC, seconds
 static atomic_bool s_registered;      // endpoints exist: attributes can be set
 
 static void notify_status(zigbee_status_t status)
@@ -77,6 +90,76 @@ static void light_driver_set_power(bool on)
     // Invoke the registered callback (e.g., for video playback)
     if (s_on_off_callback != NULL) {
         s_on_off_callback(on);
+    }
+}
+
+/**
+ * Ask the coordinator for Time and LocalTime (Zigbee task only), and schedule
+ * the next request: soon while there was no answer yet, else in 6 hours.
+ */
+static void request_time(uint8_t unused)
+{
+    uint16_t attrs[] = { ESP_ZB_ZCL_ATTR_TIME_TIME_ID, ESP_ZB_ZCL_ATTR_TIME_LOCAL_TIME_ID };
+    esp_zb_zcl_read_attr_cmd_t req = {
+        .zcl_basic_cmd = {
+            .dst_addr_u.addr_short = 0x0000,   // coordinator
+            .dst_endpoint = TIME_COORDINATOR_ENDPOINT,
+            .src_endpoint = ZIGBEE_HA_LIGHT_ENDPOINT,
+        },
+        .address_mode = ESP_ZB_APS_ADDR_MODE_16_ENDP_PRESENT,
+        .clusterID = ESP_ZB_ZCL_CLUSTER_ID_TIME,
+        .direction = ESP_ZB_ZCL_CMD_DIRECTION_TO_SRV,
+        .attr_number = sizeof(attrs) / sizeof(attrs[0]),
+        .attr_field = attrs,
+    };
+    esp_zb_zcl_read_attr_cmd_req(&req);
+    esp_zb_scheduler_alarm_cancel(request_time, 0);
+    esp_zb_scheduler_alarm(request_time, 0,
+                           atomic_load(&s_time_valid) ? TIME_SYNC_INTERVAL_MS : TIME_RETRY_MS);
+}
+
+/** Read Attributes response from the coordinator's Time cluster: set the clock. */
+static void handle_time_response(const esp_zb_zcl_cmd_read_attr_resp_message_t *msg)
+{
+    if (msg->info.cluster != ESP_ZB_ZCL_CLUSTER_ID_TIME) {
+        return;
+    }
+    bool have_utc = false, have_local = false;
+    uint32_t utc = 0, local = 0;
+    for (esp_zb_zcl_read_attr_resp_variable_t *v = msg->variables; v; v = v->next) {
+        if (v->status != ESP_ZB_ZCL_STATUS_SUCCESS || !v->attribute.data.value ||
+            v->attribute.data.size < sizeof(uint32_t)) {
+            continue;
+        }
+        uint32_t value;
+        memcpy(&value, v->attribute.data.value, sizeof(value));
+        if (value == 0 || value == 0xFFFFFFFF) {
+            continue;   // not set / invalid
+        }
+        if (v->attribute.id == ESP_ZB_ZCL_ATTR_TIME_TIME_ID) {
+            utc = value;
+            have_utc = true;
+        } else if (v->attribute.id == ESP_ZB_ZCL_ATTR_TIME_LOCAL_TIME_ID) {
+            local = value;
+            have_local = true;
+        }
+    }
+    if (!have_utc) {
+        ESP_LOGW(TAG, "Coordinator sent no valid time");
+        return;
+    }
+    struct timeval tv = { .tv_sec = (time_t)utc + ZIGBEE_EPOCH_OFFSET };
+    settimeofday(&tv, NULL);
+    atomic_store(&s_local_offset, have_local ? (int32_t)(local - utc) : 0);
+    bool first = !atomic_exchange(&s_time_valid, true);
+    if (first) {
+        // Was retrying every minute: switch to the long interval
+        esp_zb_scheduler_alarm_cancel(request_time, 0);
+        esp_zb_scheduler_alarm(request_time, 0, TIME_SYNC_INTERVAL_MS);
+    }
+    ESP_LOGI(TAG, "Time set from coordinator (local offset %+d min)", atomic_load(&s_local_offset) / 60);
+    if (s_time_callback != NULL) {
+        s_time_callback();
     }
 }
 
@@ -165,6 +248,16 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
                 s_clip_callback(n);
             }
         }
+    } else if (message->info.dst_endpoint == ZIGBEE_COUNTDOWN_ENDPOINT &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ON_OFF &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+               message->attribute.data.value) {
+        bool on = *(bool *)message->attribute.data.value;
+        ESP_LOGI(TAG, "Countdown switch %s", on ? "ON" : "OFF");
+        if (s_countdown_callback != NULL) {
+            s_countdown_callback(on);
+        }
     }
     return ret;
 }
@@ -181,6 +274,11 @@ static esp_err_t zb_action_handler(esp_zb_core_action_callback_id_t callback_id,
         case ESP_ZB_CORE_SET_ATTR_VALUE_CB_ID:
             ret = zb_attribute_handler((esp_zb_zcl_set_attr_value_message_t *)message);
             break;
+        case ESP_ZB_CORE_CMD_READ_ATTR_RESP_CB_ID:
+            handle_time_response((const esp_zb_zcl_cmd_read_attr_resp_message_t *)message);
+            break;
+        case ESP_ZB_CORE_CMD_DEFAULT_RESP_CB_ID:
+            break;   // e.g. the coordinator's answer to a report
         default:
             ESP_LOGW(TAG, "Receive Zigbee action(0x%x) callback", callback_id);
             break;
@@ -216,6 +314,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                 } else {
                     ESP_LOGI(TAG, "Device rebooted, already joined network");
                     atomic_store(&s_zigbee_connected, true);
+                    request_time(0);
                     notify_status(ZIGBEE_STATUS_REJOINED);
                 }
             } else {
@@ -234,6 +333,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
                          extended_pan_id[3], extended_pan_id[2], extended_pan_id[1], extended_pan_id[0],
                          esp_zb_get_pan_id(), esp_zb_get_current_channel(), esp_zb_get_short_address());
                 atomic_store(&s_zigbee_connected, true);
+                request_time(0);
                 notify_status(ZIGBEE_STATUS_JOINED);
             } else {
                 ESP_LOGI(TAG, "Network steering was not successful (status: %s)", esp_err_to_name(err_status));
@@ -357,7 +457,12 @@ static void zigbee_task(void *pvParameters)
         .app_device_id = ESP_ZB_HA_ON_OFF_LIGHT_DEVICE_ID,
         .app_device_version = 0,
     };
-    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(false), light_config);
+    esp_zb_cluster_list_t *light_clusters = create_on_off_clusters(false);
+    // Time client: the clock (for the idle-screen countdown) comes from the coordinator
+    esp_zb_time_cluster_cfg_t time_cfg = { 0 };
+    ESP_ERROR_CHECK(esp_zb_cluster_list_add_time_cluster(light_clusters, esp_zb_time_cluster_create(&time_cfg),
+                                                         ESP_ZB_ZCL_CLUSTER_CLIENT_ROLE));
+    esp_zb_ep_list_add_ep(ep_list, light_clusters, light_config);
 
     // Endpoint 11: upload mode switch (ON restarts into Wi-Fi upload mode)
     esp_zb_endpoint_config_t upload_config = {
@@ -416,6 +521,15 @@ static void zigbee_task(void *pvParameters)
     };
     esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_shuffle_initial), shuffle_config);
 
+    // Endpoint 17: countdown switch (idle screen), starts in the saved state
+    esp_zb_endpoint_config_t countdown_config = {
+        .endpoint = ZIGBEE_COUNTDOWN_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_ON_OFF_OUTPUT_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_countdown_initial), countdown_config);
+
     // Register the device
     esp_zb_device_register(ep_list);
     atomic_store(&s_registered, true);
@@ -426,7 +540,7 @@ static void zigbee_task(void *pvParameters)
     // Identify on any endpoint makes the LED blink
     const uint8_t endpoints[] = { ZIGBEE_HA_LIGHT_ENDPOINT, ZIGBEE_UPLOAD_ENDPOINT,
                                   ZIGBEE_LED_ENDPOINT, ZIGBEE_MUTE_ENDPOINT, ZIGBEE_VOLUME_ENDPOINT,
-                                  ZIGBEE_CLIP_ENDPOINT, ZIGBEE_SHUFFLE_ENDPOINT };
+                                  ZIGBEE_CLIP_ENDPOINT, ZIGBEE_SHUFFLE_ENDPOINT, ZIGBEE_COUNTDOWN_ENDPOINT };
     for (int i = 0; i < sizeof(endpoints); i++) {
         esp_zb_identify_notify_handler_register(endpoints[i], identify_notify);
     }
@@ -536,6 +650,25 @@ void zigbee_register_identify_callback(zigbee_identify_callback_t callback)
     s_identify_callback = callback;
 }
 
+void zigbee_register_countdown_callback(zigbee_countdown_callback_t callback)
+{
+    s_countdown_callback = callback;
+}
+
+void zigbee_register_time_callback(zigbee_time_callback_t callback)
+{
+    s_time_callback = callback;
+}
+
+bool zigbee_get_local_time(time_t *out)
+{
+    if (!atomic_load(&s_time_valid)) {
+        return false;
+    }
+    *out = time(NULL) + atomic_load(&s_local_offset);
+    return true;
+}
+
 void zigbee_register_status_callback(zigbee_status_callback_t callback)
 {
     s_status_callback = callback;
@@ -626,4 +759,13 @@ void zigbee_set_shuffle_switch(bool on)
         return;
     }
     set_on_off_attr(ZIGBEE_SHUFFLE_ENDPOINT, on);
+}
+
+void zigbee_set_countdown_switch(bool on)
+{
+    if (!atomic_load(&s_registered)) {
+        s_countdown_initial = on;   // endpoint not created yet: start with this state
+        return;
+    }
+    set_on_off_attr(ZIGBEE_COUNTDOWN_ENDPOINT, on);
 }
