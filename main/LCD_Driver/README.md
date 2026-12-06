@@ -18,6 +18,7 @@ panel_handle;           // esp_lcd panel, used with esp_lcd_panel_draw_bitmap() 
 lcd_io_handle;          // panel IO; the MJPEG player registers on_color_trans_done on it
 
 lcd_canvas_init();      // allocate the 110 KB canvas, wake the panel, backlight on
+lcd_canvas_deinit();    // free the canvas; the panel keeps the picture (Idle_Screen)
 lcd_canvas_fill(color);
 lcd_fill_rect(x, y, w, h, color);
 lcd_text(x, y, "text", color, scale);   // scale 1-4; returns the x after the text
@@ -32,7 +33,7 @@ RGB565(r, g, b);        // colour macro
 - **Offset**: the controller is 240 pixels wide with 172 visible, so every draw uses `Offset_X` = 34.
 - **Orientation**: the panel is mirrored in X in `LCD_Init()` (`esp_lcd_panel_mirror`) and has inversion on (`INVON`), which this IPS panel needs for correct colours.
 - **Pixel format**: RGB565, and RAMCTRL (`0xB0`) is set to little-endian so the JPEG decoder's output can be sent without swapping bytes. Colour order is BGR.
-- **Power**: after init the panel sleeps (`SLPIN`) with the backlight off. The MJPEG player wakes it for each clip and puts it back to sleep afterwards; `lcd_canvas_init()` wakes it for upload mode.
+- **Power**: after init the panel sleeps (`SLPIN`) with the backlight off. The MJPEG player wakes it for each clip and puts it back to sleep afterwards; `lcd_canvas_init()` wakes it for upload mode and for the idle screen.
 
 ## Text canvas
 

@@ -8,6 +8,10 @@ A third endpoint, also an On/Off Output, is the **LED switch**. It turns the RGB
 
 A fourth endpoint, also an On/Off Output, is the **mute switch**: **ON** mutes the audio, **OFF** unmutes it. Saved in the same way (`bruce/mute`). Muted clips still play, silently, with the same length.
 
+A fifth endpoint (17), also an On/Off Output, is the **countdown switch**: **ON** shows the Christmas countdown on the screen while idle (`bruce/idle`, see `main/Idle_Screen/`).
+
+**Time**: endpoint 10 also has a Time cluster *client*. After joining or rejoining, the module reads `Time` and `LocalTime` from the coordinator (address 0x0000, endpoint 1), sets the system clock (UTC) and keeps the local offset; it repeats that every 6 hours (every minute until the first answer). Zigbee2MQTT answers these reads itself. `zigbee_get_local_time()` returns the local time, or false until the first answer.
+
 This module only reports On/Off commands, upload mode requests and network events to `main.c` through callbacks. It never touches the players or the LED.
 
 ## How it works
@@ -29,6 +33,7 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Endpoint 11 | On/Off Output (0x0002): upload mode switch |
 | Endpoint 12 | On/Off Output (0x0002): LED switch |
 | Endpoint 13 | On/Off Output (0x0002): mute switch |
+| Endpoint 17 | On/Off Output (0x0002): countdown switch |
 | Manufacturer | mWerks |
 | Model | Ode to Bruce |
 
@@ -38,7 +43,8 @@ All endpoints have the same clusters:
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
 | Identify (0x0003) | Server | Present, but gives no visible response |
-| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) |
+| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / countdown (17) |
+| Time (0x000A) | Client | Endpoint 10 only: reads the clock from the coordinator |
 
 ## Behaviour
 
@@ -50,6 +56,7 @@ All endpoints have the same clusters:
 | OFF (endpoint 11) | Nothing |
 | ON / OFF (endpoint 12) | Colour cycle during playback on / off, saved; takes effect immediately, also mid-clip. Status blinks and the upload mode blue are not affected |
 | ON / OFF (endpoint 13) | Mute / unmute, saved; takes effect within ¼ s, also mid-clip. The volume setting is kept |
+| ON / OFF (endpoint 17) | Christmas countdown on the idle screen on / off, saved (after the clip, if one plays) |
 
 | Event | LED |
 |-------|-----|
@@ -62,7 +69,7 @@ All endpoints have the same clusters:
 
 ## Home Assistant / Zigbee2MQTT
 
-The device shows up as an on/off **light** plus three **switches** (upload mode, LED, mute). Zigbee2MQTT names them after the endpoints; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led` and `state_mute` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
+The device shows up as an on/off **light** plus three **switches** (upload mode, LED, mute). Zigbee2MQTT names them after the endpoints; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led`, `state_mute` and `state_countdown` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
@@ -103,6 +110,9 @@ This also wipes the clips in flash, so write them again afterwards from upload m
 | `zigbee_set_upload_switch(on)` | The same for endpoint 11; `main.c` reports OFF before restarting into upload mode. |
 | `zigbee_set_led_switch(on)` | Endpoint 12. Before `zigbee_start()` it sets the starting state (the saved setting); after that it sets and reports it (console `r`). |
 | `zigbee_set_mute_switch(on)` | The same for endpoint 13 (console `q`). |
+| `zigbee_register_countdown_callback(cb)`, `zigbee_set_countdown_switch(on)` | The same for endpoint 17 (console `c`). |
+| `zigbee_register_time_callback(cb)` | Called (in the Zigbee task) after the clock was set from the coordinator. `main.c` updates the idle screen. |
+| `zigbee_get_local_time(&t)` | Local time (seconds since 1970, split it with `gmtime_r()`), false until the first time sync. |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
 | `zigbee_factory_reset()` | Erase the Zigbee network settings and restart. |
 

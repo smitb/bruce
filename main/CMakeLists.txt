@@ -11,6 +11,7 @@ idf_component_register(
                               "Upload_Mode/Upload_Mode.c"
                               "LCD_Driver/LCD_Text.c"
                               "Zigbee/Zigbee.c"
+                              "Idle_Screen/Idle_Screen.c"
 
                          INCLUDE_DIRS
                               "./LCD_Driver/Vernon_ST7789T"
@@ -23,6 +24,7 @@ idf_component_register(
                               "./Clip_Library"
                               "./Upload_Mode"
                               "./Zigbee"
+                              "./Idle_Screen"
                               "."
 
                          EMBED_TXTFILES "Upload_Mode/index.html"

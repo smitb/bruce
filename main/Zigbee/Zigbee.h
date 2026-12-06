@@ -14,6 +14,7 @@
 
 #include "esp_err.h"
 #include <stdbool.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,6 +48,13 @@ extern "C" {
 #define ZIGBEE_MUTE_ENDPOINT 13
 
 /**
+ * @brief Zigbee endpoint for the countdown switch (HA On/Off Output)
+ *
+ * ON shows the Christmas countdown on the screen while idle (saved by main.c).
+ */
+#define ZIGBEE_COUNTDOWN_ENDPOINT 17
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
@@ -61,6 +69,12 @@ typedef void (*zigbee_led_callback_t)(bool on);
 
 /** Callback for the mute switch, @p on = muted (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_mute_callback_t)(bool on);
+
+/** Callback for the countdown switch (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_countdown_callback_t)(bool on);
+
+/** Callback after the clock was set from the coordinator (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_time_callback_t)(void);
 
 /** Network events for user feedback (e.g. LED blinks). */
 typedef enum {
@@ -140,6 +154,23 @@ void zigbee_register_led_callback(zigbee_led_callback_t callback);
  */
 void zigbee_register_mute_callback(zigbee_mute_callback_t callback);
 
+/** @brief Register a callback for the countdown switch (endpoint 17) */
+void zigbee_register_countdown_callback(zigbee_countdown_callback_t callback);
+
+/** @brief Register a callback for time sync from the coordinator */
+void zigbee_register_time_callback(zigbee_time_callback_t callback);
+
+/**
+ * @brief Local time from the coordinator's Time cluster.
+ *
+ * The device reads Time and LocalTime from the coordinator after (re)joining
+ * and every 6 hours, and sets the system clock (UTC) from it.
+ *
+ * @param[out] out Local time as seconds since 1970 (use gmtime_r() to split it)
+ * @return false until the first successful time sync
+ */
+bool zigbee_get_local_time(time_t *out);
+
 /**
  * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
  */
@@ -176,6 +207,11 @@ void zigbee_set_led_switch(bool on);
  * @brief Set the mute switch state (ON = muted); same rules as zigbee_set_led_switch().
  */
 void zigbee_set_mute_switch(bool on);
+
+/**
+ * @brief Set the countdown switch (endpoint 17); same rules as zigbee_set_led_switch().
+ */
+void zigbee_set_countdown_switch(bool on);
 
 #ifdef __cplusplus
 }

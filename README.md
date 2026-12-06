@@ -12,7 +12,8 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 - **Upload mode**: a web page at `http://bruce.local` to add clips to the SD-card library and choose which ones the ornament plays
 - **Firmware updates over Wi-Fi** (OTA) from the same page, with automatic rollback if the new firmware doesn't start
 - **Playback from flash**: the active set is copied into a 4.69 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
-- **RGB LED** colour cycle while playing (can be switched off over Zigbee); screen, backlight and amp are off when idle
+- **RGB LED** colour cycle while playing (can be switched off over Zigbee); amp off when idle
+- **Christmas countdown** on the screen while idle ("19 days until Christmas", a tree in the snow), dimmed, 07:00-23:00, with the time from the Zigbee coordinator; switchable over Zigbee
 
 ## Hardware
 
@@ -84,7 +85,7 @@ tools/idf -p /dev/ttyACM0 flash monitor     # Ctrl+] leaves the monitor
 
 The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't connect: hold BOOT, tap RESET, release BOOT, retry. After changing `sdkconfig.defaults`, delete `sdkconfig` (it is generated).
 
-**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `r` LED during playback on/off, `q` mute on/off, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
+**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `r` LED during playback on/off, `q` mute on/off, `c` countdown on/off, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
 
 ### Releases
 
@@ -112,9 +113,9 @@ esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0xd000 ota_data_initial.bi
 
 1. Put the coordinator in pairing mode (Zigbee2MQTT: *Permit join*).
 2. The ornament joins by itself; the LED blinks green 3 times.
-3. It appears as **Ode to Bruce** (manufacturer mWerks). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots. Endpoint 13 is the mute switch: **ON** mutes the audio (also saved).
+3. It appears as **Ode to Bruce** (manufacturer mWerks). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots. Endpoint 13 is the mute switch: **ON** mutes the audio (also saved). Endpoint 17 is the countdown switch: **ON** shows the Christmas countdown on the screen while idle (saved). The ornament takes its clock from the coordinator (Zigbee Time cluster); Zigbee2MQTT answers those requests by itself.
 
-Zigbee2MQTT names the two switches after the endpoint numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload`, `state_led` and `state_mute`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11-13, re-interview it as well.
+Zigbee2MQTT names the two switches after the endpoint numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload`, `state_led`, `state_mute` and `state_countdown`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11-13 or 17, re-interview it as well.
 
 Bluetooth is not used and is disabled to save flash and RAM. Wi-Fi only runs in upload mode, when Zigbee is off.
 
@@ -128,7 +129,8 @@ main/
   Media_Store/        active clips in the 'media' flash partition (+ clip_format.h)  (README)
   Clip_Library/       .clip files on the SD card, copy into Media_Store     (README)
   Upload_Mode/        Wi-Fi, web page (index.html), JSON API, status screen (README)
-  Zigbee/             On/Off light + upload mode switch endpoints           (README)
+  Zigbee/             On/Off light + switch endpoints, time from coordinator (README)
+  Idle_Screen/        Christmas countdown while idle                        (README)
   LCD_Driver/         ST7789T panel, backlight, text canvas + font          (README)
   SD_Card/            microSD on the shared SPI bus                         (README)
   RGB/                WS2812 status LED                                     (README)
@@ -158,6 +160,7 @@ partitions.csv        app slot 1.56 MB | Zigbee | app slot 1.56 MB | media 4.69 
 - **Clip names**: the device library accepts up to 40 characters of letters, digits, space and `-_.`. `pack_media.py` accepts any name under 48 bytes and doesn't check for duplicates, so a clip written over USB can have a name that console `E` (export to SD) rejects.
 - **Duration** shown by the laptop tools is the longer of video and audio; the device shows the video length.
 - **Debug console in upload mode**: only `U`/`N` and logs are meaningful there; `p`/`s`/`L`/`E`/`A` aren't handled, and `p` may crash because Zigbee isn't running.
+- **Countdown clock**: only from the Zigbee coordinator (no RTC, no NTP in normal mode). Not yet tested against a live Zigbee2MQTT; if the coordinator doesn't answer Time reads, the screen stays dark. Night hours (23:00-07:00) are fixed.
 - **Long Wi-Fi names** are clipped on the upload-mode screen.
 - **`tools/devlog.py`** defaults to `/dev/ttyACM0` and ignores `ESPPORT`; pass `-p` for another port.
 
