@@ -19,7 +19,7 @@ In normal mode only `playback_task` in `main.c` touches the LED; the Zigbee modu
 
 | State | LED |
 |-------|-----|
-| Playing | colour wheel, one step every 30 ms |
+| Playing | the clip's colour track (colour of the frame on screen, peak 192, smoothed), or the colour wheel (one step every 30 ms) for clips without one |
 | Network joined / rejoined | 3x / 2x green blink |
 | ON with no clips in flash | 3x red blink |
 | Upload mode | dim blue |

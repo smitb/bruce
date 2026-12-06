@@ -12,7 +12,7 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 - **Upload mode**: a web page at `http://bruce.local` to add clips to the SD-card library and choose which ones the ornament plays
 - **Firmware updates over Wi-Fi** (OTA) from the same page, with automatic rollback if the new firmware doesn't start
 - **Playback from flash**: the active set is copied into a 4.69 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
-- **RGB LED** colour cycle while playing (can be switched off over Zigbee); screen, backlight and amp are off when idle
+- **RGB LED** follows the colours of the video while playing ("ambilight", or a colour cycle for clips without a colour track; can be switched off over Zigbee); screen, backlight and amp are off when idle
 
 ## Hardware
 
@@ -47,13 +47,15 @@ Printable STLs are in [`ornament/`](ornament/) (source: the [Onshape model](http
 
 ## Making clips
 
-A clip is one `.clip` file: 172x320 MJPEG video (rotated for the panel), 16 kHz mono audio, frame rate and checksums. Make them on the laptop (Python 3 + ffmpeg):
+A clip is one `.clip` file: 172x320 MJPEG video (rotated for the panel), 16 kHz mono audio, an LED colour per frame, frame rate and checksums. Make them on the laptop (Python 3 + ffmpeg):
 
 ```bash
 # 6 seconds starting at 1:15 of a movie, 15 fps, quality 12 (2 = best ... 31 = smallest)
 tools/encode_clip.py movie.mkv -s 01:15 -t 6 -o clips/yippee.clip
-#   clips/yippee.clip: 90 frames @ 15 fps, 6.00 s, 520 KB (3.6 KB/frame, audio 16000 Hz) = 8.1 % of the flash budget
+#   clips/yippee.clip: 90 frames @ 15 fps, 6.00 s, 520 KB (3.6 KB/frame, audio 16000 Hz, LED colour track) = 8.1 % of the flash budget
 ```
+
+**Ambilight**: `encode_clip.py` stores the average colour of every frame (saturation raised by `--color-boost`, default 1.6), and while the clip plays the RGB LED shows the colour of the frame on screen. `--no-color` leaves the track out; such clips (and clips made before this feature) get the rainbow colour cycle. Older firmware plays clips with a colour track as well, it just ignores it.
 
 `--fps` and `-q` trade smoothness and picture quality against flash space; up to ~24 fps plays without dropped frames. The flash holds about 6 MB of clips.
 

@@ -24,7 +24,7 @@ CI: `.github/workflows/build.yml` builds every push/PR in the same image and upl
 Clips (host Python + ffmpeg, no container needed):
 
 ```bash
-tools/encode_clip.py movie.mkv -s 75 -t 6 -o clips/name.clip   # 172x320 MJPEG + 16 kHz WAV, default 15 fps
+tools/encode_clip.py movie.mkv -s 75 -t 6 -o clips/name.clip   # 172x320 MJPEG + 16 kHz WAV + LED colour track, default 15 fps
 tools/pack_media.py clips/*.clip -o build/media.bin             # media partition image, checks the budget
 tools/upload_media --usb build/media.bin                        # writes only the media partition
 ```
@@ -41,7 +41,7 @@ Runtime flow (`main/main.c`):
 0. `app_main` inits NVS, starts the debug console, inits RGB, then checks the NVS flag `bruce/upload`: if set, it inits the LCD and `Media_Store` and runs `upload_mode_run()` (SD `Clip_Library`, Wi-Fi STA or fallback AP "Bruce-Upload", mDNS, `esp_http_server` with `Upload_Mode/index.html` embedded, OTA via `POST /api/firmware`), which never returns. Zigbee and the players are not started in upload mode.
 1. Normal mode: `app_main` inits Zigbee (starts its own `zigbee_main` task) → LCD → MJPEG/Audio players → `Media_Store`.
 2. `Media_Store` reads the index sector of the `media` partition, validates every `.clip` (header + CRCs; bad ones are skipped) and **memory-maps** them. The players only ever play from mapped flash; nothing reads files during playback. `pick_clip()` in `main.c` chooses random (no immediate repeat) or sequential, mode/position kept in NVS namespace `bruce`.
-3. Zigbee ON/OFF (and the USB debug console) post events to one queue. `playback_task` is the only task that touches the players and the WS2812: on PLAY it starts both players (each spawns its own task) with one shared start time, cycles the LED while either `*_is_playing()`, handles STOP, then calls `zigbee_set_on_off(false)`. An ON on endpoint 11 posts `EVT_UPLOAD_MODE`: stop playback, report both switches OFF, `upload_mode_request_restart()`.
+3. Zigbee ON/OFF (and the USB debug console) post events to one queue. `playback_task` is the only task that touches the players and the WS2812: on PLAY it starts both players (each spawns its own task) with one shared start time, drives the LED while either `*_is_playing()` (the clip's colour track, frame index from the same clock as the video; colour cycle for clips without one), handles STOP, then calls `zigbee_set_on_off(false)`. An ON on endpoint 11 posts `EVT_UPLOAD_MODE`: stop playback, report both switches OFF, `upload_mode_request_restart()`.
 
 Key design constraints that span modules:
 - **Two budgets are tight** because Zigbee *and* Wi-Fi/lwIP/HTTP/mDNS are linked into one app: app size ~1.30 MB of each 1.56 MB OTA slot (built with `-Os`), and free heap at play time ~289 KB with a 272 KB largest block, of which the MJPEG player needs ~220 KB (two 110 KB frame buffers). The Wi-Fi/lwIP IRAM optimisations are off in `sdkconfig.defaults` to keep that heap; check the `Playing ... free heap` log line after adding code or static buffers. Growing the app slots means moving the Zigbee partitions (re-pairing).

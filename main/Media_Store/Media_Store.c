@@ -73,6 +73,16 @@ static bool validate_clip(const store_entry_t *e, const uint8_t *data, media_cli
     out->audio_len = h.audio_len;
     out->raw = data;
     out->raw_len = e->size;
+    if (h.color_len) {
+        // A bad colour track only costs the LED effect, not the clip
+        if ((uint64_t)h.color_offset + h.color_len > e->size || h.color_len % 3 ||
+            crc32(data + h.color_offset, h.color_len) != h.color_crc) {
+            ESP_LOGW(TAG, "Clip '%.*s': bad colour track, ignored", STORE_NAME_LEN, e->name);
+        } else {
+            out->colors = data + h.color_offset;
+            out->color_frames = h.color_len / 3;
+        }
+    }
     return true;
 bad:
     ESP_LOGW(TAG, "Skipping clip '%.*s': %s", STORE_NAME_LEN, e->name, why);
