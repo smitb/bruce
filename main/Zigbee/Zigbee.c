@@ -33,6 +33,11 @@ static zigbee_led_callback_t s_led_callback = NULL;
 static zigbee_mute_callback_t s_mute_callback = NULL;
 static bool s_led_initial = true;     // LED switch state at startup (set before zigbee_start)
 static bool s_mute_initial = false;   // mute switch state at startup (set before zigbee_start)
+static zigbee_volume_callback_t s_volume_callback = NULL;
+static zigbee_clip_callback_t s_clip_callback = NULL;
+static zigbee_shuffle_callback_t s_shuffle_callback = NULL;
+static float s_volume_initial = 100;  // volume at startup (set before zigbee_start)
+static bool s_shuffle_initial = true; // shuffle switch state at startup (set before zigbee_start)
 static atomic_bool s_registered;      // endpoints exist: attributes can be set
 
 static void notify_status(zigbee_status_t status)
@@ -119,6 +124,36 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
         ESP_LOGI(TAG, "Mute switch %s", on ? "ON" : "OFF");
         if (s_mute_callback != NULL) {
             s_mute_callback(on);
+        }
+    } else if (message->info.dst_endpoint == ZIGBEE_SHUFFLE_ENDPOINT &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ON_OFF &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+               message->attribute.data.value) {
+        bool on = *(bool *)message->attribute.data.value;
+        ESP_LOGI(TAG, "Shuffle switch %s", on ? "ON" : "OFF");
+        if (s_shuffle_callback != NULL) {
+            s_shuffle_callback(on);
+        }
+    } else if ((message->info.dst_endpoint == ZIGBEE_VOLUME_ENDPOINT ||
+                message->info.dst_endpoint == ZIGBEE_CLIP_ENDPOINT) &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_PRESENT_VALUE_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_SINGLE &&
+               message->attribute.data.value) {
+        float v = *(float *)message->attribute.data.value;
+        int n = (int)(v + 0.5f);
+        if (message->info.dst_endpoint == ZIGBEE_VOLUME_ENDPOINT) {
+            n = n < 0 ? 0 : n > 100 ? 100 : n;
+            ESP_LOGI(TAG, "Volume set to %d %%", n);
+            if (s_volume_callback != NULL) {
+                s_volume_callback(n);
+            }
+        } else {
+            ESP_LOGI(TAG, "Clip %d requested", n);
+            if (n > 0 && s_clip_callback != NULL) {
+                s_clip_callback(n);
+            }
         }
     }
     return ret;
@@ -211,14 +246,9 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
     }
 }
 
-/**
- * @brief Create the Zigbee cluster list for an on/off endpoint (Basic, Identify, On/Off)
- *
- * Used for all endpoints: the light (play) and the upload mode, LED and mute switches.
- */
-static esp_zb_cluster_list_t *create_on_off_clusters(bool on)
+/** Add the Basic and Identify clusters every endpoint has. */
+static void add_basic_clusters(esp_zb_cluster_list_t *cluster_list)
 {
-    esp_zb_cluster_list_t *cluster_list = esp_zb_zcl_cluster_list_create();
 
     // Basic cluster (mandatory for all devices)
     esp_zb_basic_cluster_cfg_t basic_cfg = {
@@ -242,6 +272,17 @@ static esp_zb_cluster_list_t *create_on_off_clusters(bool on)
     };
     esp_zb_attribute_list_t *identify_cluster = esp_zb_identify_cluster_create(&identify_cfg);
     ESP_ERROR_CHECK(esp_zb_cluster_list_add_identify_cluster(cluster_list, identify_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE));
+}
+
+/**
+ * @brief Create the Zigbee cluster list for an on/off endpoint (Basic, Identify, On/Off)
+ *
+ * Used for the light (play) and the upload mode, LED, mute and shuffle switches.
+ */
+static esp_zb_cluster_list_t *create_on_off_clusters(bool on)
+{
+    esp_zb_cluster_list_t *cluster_list = esp_zb_zcl_cluster_list_create();
+    add_basic_clusters(cluster_list);
 
     // On/Off cluster (the main cluster for controlling the light)
     esp_zb_on_off_cluster_cfg_t on_off_cfg = {
@@ -250,6 +291,29 @@ static esp_zb_cluster_list_t *create_on_off_clusters(bool on)
     esp_zb_attribute_list_t *on_off_cluster = esp_zb_on_off_cluster_create(&on_off_cfg);
     ESP_ERROR_CHECK(esp_zb_cluster_list_add_on_off_cluster(cluster_list, on_off_cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE));
 
+    return cluster_list;
+}
+
+/**
+ * @brief Create the cluster list for a number endpoint (Basic, Identify, Analog Output)
+ *
+ * @param desc ZCL string (length byte first); must stay valid (static).
+ */
+static esp_zb_cluster_list_t *create_analog_output_clusters(float value, float min, float max, char *desc)
+{
+    esp_zb_cluster_list_t *cluster_list = esp_zb_zcl_cluster_list_create();
+    add_basic_clusters(cluster_list);
+
+    esp_zb_analog_output_cluster_cfg_t cfg = {
+        .out_of_service = false,
+        .present_value = value,
+        .status_flags = ESP_ZB_ZCL_ANALOG_OUTPUT_STATUS_FLAG_NORMAL,
+    };
+    esp_zb_attribute_list_t *analog = esp_zb_analog_output_cluster_create(&cfg);
+    esp_zb_analog_output_cluster_add_attr(analog, ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_MIN_PRESENT_VALUE_ID, &min);
+    esp_zb_analog_output_cluster_add_attr(analog, ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_MAX_PRESENT_VALUE_ID, &max);
+    esp_zb_analog_output_cluster_add_attr(analog, ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_DESCRIPTION_ID, desc);
+    ESP_ERROR_CHECK(esp_zb_cluster_list_add_analog_output_cluster(cluster_list, analog, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE));
     return cluster_list;
 }
 
@@ -311,6 +375,36 @@ static void zigbee_task(void *pvParameters)
         .app_device_version = 0,
     };
     esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_mute_initial), mute_config);
+
+    // Endpoint 14: volume 0-100 %, starts at the saved value
+    static char volume_desc[] = {6, 'V', 'o', 'l', 'u', 'm', 'e'};
+    esp_zb_endpoint_config_t volume_config = {
+        .endpoint = ZIGBEE_VOLUME_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_CUSTOM_ATTR_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(s_volume_initial, 0, 100, volume_desc),
+                          volume_config);
+
+    // Endpoint 15: clip number (write N to play clip N; 0 = idle)
+    static char clip_desc[] = {4, 'C', 'l', 'i', 'p'};
+    esp_zb_endpoint_config_t clip_config = {
+        .endpoint = ZIGBEE_CLIP_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_CUSTOM_ATTR_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(0, 0, ZIGBEE_CLIP_MAX, clip_desc), clip_config);
+
+    // Endpoint 16: shuffle switch (ON = random), starts in the saved state
+    esp_zb_endpoint_config_t shuffle_config = {
+        .endpoint = ZIGBEE_SHUFFLE_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_ON_OFF_OUTPUT_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_shuffle_initial), shuffle_config);
 
     // Register the device
     esp_zb_device_register(ep_list);
@@ -402,27 +496,56 @@ void zigbee_register_mute_callback(zigbee_mute_callback_t callback)
     s_mute_callback = callback;
 }
 
+void zigbee_register_volume_callback(zigbee_volume_callback_t callback)
+{
+    s_volume_callback = callback;
+}
+
+void zigbee_register_clip_callback(zigbee_clip_callback_t callback)
+{
+    s_clip_callback = callback;
+}
+
+void zigbee_register_shuffle_callback(zigbee_shuffle_callback_t callback)
+{
+    s_shuffle_callback = callback;
+}
+
 void zigbee_register_status_callback(zigbee_status_callback_t callback)
 {
     s_status_callback = callback;
 }
 
-/** Set an endpoint's on/off attribute from an application task (reported if the coordinator configured reporting). */
-static void set_on_off_attr(uint8_t endpoint, bool on)
+/** Set a server attribute from an application task (reported if the coordinator configured reporting). */
+static bool set_attr(uint8_t endpoint, uint16_t cluster, uint16_t attr, void *value)
 {
     // Called from application tasks: the stack must be locked for any esp_zb_* call.
     if (!esp_zb_lock_acquire(pdMS_TO_TICKS(1000))) {
-        ESP_LOGW(TAG, "Zigbee stack busy, on/off attribute of endpoint %u not updated", endpoint);
-        return;
+        ESP_LOGW(TAG, "Zigbee stack busy, attribute of endpoint %u not updated", endpoint);
+        return false;
     }
-    esp_zb_zcl_status_t status = esp_zb_zcl_set_attribute_val(
-        endpoint, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
-        ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &on, false);
+    esp_zb_zcl_status_t status = esp_zb_zcl_set_attribute_val(endpoint, cluster, ESP_ZB_ZCL_CLUSTER_SERVER_ROLE,
+                                                              attr, value, false);
     esp_zb_lock_release();
     if (status != ESP_ZB_ZCL_STATUS_SUCCESS) {
-        ESP_LOGW(TAG, "Failed to update on/off attribute of endpoint %u: %d", endpoint, status);
-    } else {
+        ESP_LOGW(TAG, "Failed to update attribute 0x%x of endpoint %u: %d", attr, endpoint, status);
+        return false;
+    }
+    return true;
+}
+
+static void set_on_off_attr(uint8_t endpoint, bool on)
+{
+    if (set_attr(endpoint, ESP_ZB_ZCL_CLUSTER_ID_ON_OFF, ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID, &on)) {
         ESP_LOGI(TAG, "Endpoint %u set to %s", endpoint, on ? "ON" : "OFF");
+    }
+}
+
+static void set_present_value(uint8_t endpoint, float value)
+{
+    if (set_attr(endpoint, ESP_ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT, ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_PRESENT_VALUE_ID,
+                 &value)) {
+        ESP_LOGI(TAG, "Endpoint %u set to %.0f", endpoint, value);
     }
 }
 
@@ -453,4 +576,29 @@ void zigbee_set_mute_switch(bool on)
         return;
     }
     set_on_off_attr(ZIGBEE_MUTE_ENDPOINT, on);
+}
+
+void zigbee_set_volume(int percent)
+{
+    if (!atomic_load(&s_registered)) {
+        s_volume_initial = percent;   // endpoint not created yet: start with this value
+        return;
+    }
+    set_present_value(ZIGBEE_VOLUME_ENDPOINT, percent);
+}
+
+void zigbee_set_clip(int number)
+{
+    if (atomic_load(&s_registered)) {
+        set_present_value(ZIGBEE_CLIP_ENDPOINT, number);
+    }
+}
+
+void zigbee_set_shuffle_switch(bool on)
+{
+    if (!atomic_load(&s_registered)) {
+        s_shuffle_initial = on;   // endpoint not created yet: start with this state
+        return;
+    }
+    set_on_off_attr(ZIGBEE_SHUFFLE_ENDPOINT, on);
 }

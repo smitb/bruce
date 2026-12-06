@@ -44,11 +44,19 @@ typedef enum {
     EVT_MUTE_ON,        // Zigbee mute switch
     EVT_MUTE_OFF,
     EVT_MUTE_TOGGLE,    // console 'q'
+    EVT_VOLUME,         // arg = 0-100 (Zigbee endpoint 14 or console 0-9/f)
+    EVT_PLAY_CLIP,      // arg = clip index, 0-based (Zigbee endpoint 15)
+    EVT_SHUFFLE,        // arg = 1 random, 0 sequential, -1 toggle (Zigbee endpoint 16 or console 'm')
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
     EVT_LIB_EXPORT,
     EVT_LIB_ACTIVATE,
 } app_event_t;
+
+typedef struct {
+    app_event_t type;
+    int arg;
+} app_msg_t;
 
 // All requests go through this queue to the playback task, which is the only
 // task that touches the players and the RGB LED. Created before Zigbee starts,
@@ -63,12 +71,20 @@ static int s_next_clip;      // sequential mode
 static int s_last_clip = -1; // random mode: avoid repeating
 static bool s_led_enabled = true;   // colour cycle during playback (status blinks always show)
 static bool s_muted = false;        // audio muted (clips still play silently)
+static uint8_t s_volume = 100;      // percent
+static int s_requested_clip = -1;   // EVT_PLAY_CLIP that arrived during playback
+
+static void post_event_arg(app_event_t evt, int arg)
+{
+    app_msg_t msg = { .type = evt, .arg = arg };
+    if (xQueueSend(s_events, &msg, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Event queue full, dropped event %d", evt);
+    }
+}
 
 static void post_event(app_event_t evt)
 {
-    if (xQueueSend(s_events, &evt, 0) != pdTRUE) {
-        ESP_LOGW(TAG, "Event queue full, dropped event %d", evt);
-    }
+    post_event_arg(evt, 0);
 }
 
 static void blink(uint8_t r, uint8_t g, uint8_t b, int times, int ms)
@@ -101,13 +117,15 @@ static void load_selection(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0;
+        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100;
         uint16_t next = 0;
         nvs_get_u8(h, "mode", &mode);
         nvs_get_u16(h, "next", &next);
         nvs_get_u8(h, "led", &led);
         nvs_get_u8(h, "mute", &mute);
+        nvs_get_u8(h, "vol", &vol);
         nvs_close(h);
+        s_volume = vol > 100 ? 100 : vol;
         s_play_mode = mode == PLAY_SEQUENTIAL ? PLAY_SEQUENTIAL : PLAY_RANDOM;
         s_next_clip = next;
         s_led_enabled = led != 0;
@@ -123,6 +141,7 @@ static void save_selection(void)
         nvs_set_u16(h, "next", s_next_clip);
         nvs_set_u8(h, "led", s_led_enabled);
         nvs_set_u8(h, "mute", s_muted);
+        nvs_set_u8(h, "vol", s_volume);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -158,6 +177,26 @@ static void mute_event(app_event_t evt)
     }
     audio_player_set_mute(on);
     ESP_LOGI(TAG, "Audio %s", on ? "muted" : "unmuted");
+}
+
+/** Volume events (playback task only): apply, save and report (console changes reach Zigbee too). */
+static void volume_event(int percent)
+{
+    s_volume = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    audio_player_set_volume(s_volume);
+    save_selection();
+    zigbee_set_volume(s_volume);
+    ESP_LOGI(TAG, "Volume %u %%", s_volume);
+}
+
+/** Shuffle events (playback task only): 1 random, 0 sequential, -1 toggle. */
+static void shuffle_event(int arg)
+{
+    bool random = arg < 0 ? s_play_mode != PLAY_RANDOM : arg != 0;
+    s_play_mode = random ? PLAY_RANDOM : PLAY_SEQUENTIAL;
+    save_selection();
+    zigbee_set_shuffle_switch(random);
+    ESP_LOGI(TAG, "Play mode %s", random ? "random" : "sequential");
 }
 
 /** Pick the clip for the next ON (random without immediate repeat, or in order). */
@@ -216,8 +255,9 @@ static bool play_clip(const media_clip_t *clip)
     uint8_t color = 0;
     uint32_t led[3] = {0};   // smoothed colour track value, 8.8 fixed point
     while (mjpeg_player_is_playing() || audio_player_is_playing()) {
-        app_event_t evt;
-        if (xQueueReceive(s_events, &evt, pdMS_TO_TICKS(RGB_COLOR_STEP_MS)) == pdTRUE) {
+        app_msg_t msg;
+        if (xQueueReceive(s_events, &msg, pdMS_TO_TICKS(RGB_COLOR_STEP_MS)) == pdTRUE) {
+            app_event_t evt = msg.type;
             if (evt == EVT_STOP) {
                 ESP_LOGI(TAG, "Stop requested");
                 stop_players();
@@ -237,6 +277,19 @@ static bool play_clip(const media_clip_t *clip)
             }
             if (evt == EVT_MUTE_ON || evt == EVT_MUTE_OFF || evt == EVT_MUTE_TOGGLE) {
                 mute_event(evt);
+            }
+            if (evt == EVT_VOLUME) {
+                volume_event(msg.arg);
+            }
+            if (evt == EVT_SHUFFLE) {
+                shuffle_event(msg.arg);
+            }
+            if (evt == EVT_PLAY_CLIP) {
+                ESP_LOGI(TAG, "Switching to clip %d", msg.arg + 1);
+                stop_players();
+                RGB_Off();
+                s_requested_clip = msg.arg;
+                return false;
             }
             // Other requests (LED blinks, console L/E/A) are dropped while playing.
         }
@@ -316,25 +369,69 @@ static void library_command(app_event_t evt)
     clip_library_close();
 }
 
-static void playback_task(void *arg)
+/**
+ * Play clip @p index (0-based), or pick one when it is negative, plus any clip
+ * requested over Zigbee while it plays. Reports ON/OFF and the clip number.
+ */
+static void run_playback(int index)
 {
-    app_event_t evt;
     while (1) {
-        xQueueReceive(s_events, &evt, portMAX_DELAY);
-        switch (evt) {
-        case EVT_PLAY: {
-            const media_clip_t *clip = pick_clip();
-            if (clip) {
-                play_clip(clip);
-            } else {
-                ESP_LOGW(TAG, "No clips in flash - add some in upload mode");
-                blink(255, 0, 0, 3, 150);
+        const media_clip_t *clip = NULL;
+        if (index < 0) {
+            clip = pick_clip();
+        } else if (index < media_store_count()) {
+            clip = media_store_get(index);
+            s_last_clip = index;
+            if (s_play_mode == PLAY_SEQUENTIAL) {
+                s_next_clip = (index + 1) % media_store_count();   // continue after it
+                save_selection();
             }
-            // Report OFF whether it finished, was stopped or failed, so the
-            // coordinator's switch always matches what the device is doing.
-            zigbee_set_on_off(false);
+        } else {
+            ESP_LOGW(TAG, "No clip %d (%d in flash)", index + 1, media_store_count());
+        }
+        if (!clip) {
+            if (media_store_count() == 0) {
+                ESP_LOGW(TAG, "No clips in flash - add some in upload mode");
+            }
+            blink(255, 0, 0, 3, 150);
             break;
         }
+        if (index >= 0) {
+            zigbee_set_on_off(true);   // a clip number request also turns the light ON
+        }
+        zigbee_set_clip(s_last_clip + 1);
+        s_requested_clip = -1;
+        play_clip(clip);
+        if (s_requested_clip < 0) {
+            break;
+        }
+        index = s_requested_clip;
+    }
+    // Report OFF whether it finished, was stopped or failed, so the
+    // coordinator's switch always matches what the device is doing.
+    zigbee_set_clip(0);
+    zigbee_set_on_off(false);
+}
+
+static void playback_task(void *arg)
+{
+    app_msg_t msg;
+    while (1) {
+        xQueueReceive(s_events, &msg, portMAX_DELAY);
+        app_event_t evt = msg.type;
+        switch (evt) {
+        case EVT_PLAY:
+            run_playback(-1);
+            break;
+        case EVT_PLAY_CLIP:
+            run_playback(msg.arg);
+            break;
+        case EVT_VOLUME:
+            volume_event(msg.arg);
+            break;
+        case EVT_SHUFFLE:
+            shuffle_event(msg.arg);
+            break;
         case EVT_STOP:
             break;   // nothing playing
         case EVT_BLINK_JOINED:
@@ -389,6 +486,21 @@ static void on_zigbee_led(bool on)
 static void on_zigbee_mute(bool on)
 {
     post_event(on ? EVT_MUTE_ON : EVT_MUTE_OFF);
+}
+
+static void on_zigbee_volume(int percent)
+{
+    post_event_arg(EVT_VOLUME, percent);
+}
+
+static void on_zigbee_clip(int number)
+{
+    post_event_arg(EVT_PLAY_CLIP, number - 1);
+}
+
+static void on_zigbee_shuffle(bool on)
+{
+    post_event_arg(EVT_SHUFFLE, on);
 }
 
 static void fw_confirm_timer(void *arg)
@@ -447,13 +559,9 @@ static void console_task(void *arg)
         } else if (c == 'q') {
             post_event(EVT_MUTE_TOGGLE);
         } else if (c == 'm') {
-            s_play_mode = s_play_mode == PLAY_RANDOM ? PLAY_SEQUENTIAL : PLAY_RANDOM;
-            save_selection();
-            ESP_LOGI(TAG, "Console: mode %s", s_play_mode == PLAY_RANDOM ? "random" : "sequential");
+            post_event_arg(EVT_SHUFFLE, -1);
         } else if (c == 'f' || (c >= '0' && c <= '9')) {
-            uint8_t vol = (c == 'f') ? 100 : (c - '0') * 10;
-            audio_player_set_volume(vol);
-            ESP_LOGI(TAG, "Console: volume %u%%", vol);
+            post_event_arg(EVT_VOLUME, c == 'f' ? 100 : (c - '0') * 10);
         }
     }
 }
@@ -499,7 +607,7 @@ void app_main(void)
     RGB_Init();
     RGB_Off();
 
-    s_events = xQueueCreate(8, sizeof(app_event_t));
+    s_events = xQueueCreate(8, sizeof(app_msg_t));
     xTaskCreate(console_task, "console", 3072, NULL, 2, NULL);
 
     if (upload_mode_requested()) {
@@ -512,12 +620,17 @@ void app_main(void)
     load_selection();
     zigbee_set_led_switch(s_led_enabled);
     zigbee_set_mute_switch(s_muted);
+    zigbee_set_volume(s_volume);
+    zigbee_set_shuffle_switch(s_play_mode == PLAY_RANDOM);
 
     // Callbacks first, so no Zigbee event is missed during the rest of startup.
     zigbee_register_on_off_callback(on_zigbee_on_off);
     zigbee_register_upload_callback(on_zigbee_upload);
     zigbee_register_led_callback(on_zigbee_led);
     zigbee_register_mute_callback(on_zigbee_mute);
+    zigbee_register_volume_callback(on_zigbee_volume);
+    zigbee_register_clip_callback(on_zigbee_clip);
+    zigbee_register_shuffle_callback(on_zigbee_shuffle);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
     if (ret == ESP_OK) {
@@ -531,6 +644,7 @@ void app_main(void)
     mjpeg_player_init();
     audio_player_init();
     audio_player_set_mute(s_muted);
+    audio_player_set_volume(s_volume);
     media_store_init();
     // Nothing to play: go and get clips, unless we just came from upload mode
     // (then stay here, so Zigbee keeps working and we don't loop).
