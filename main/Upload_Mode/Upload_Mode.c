@@ -383,6 +383,7 @@ static esp_err_t h_info(httpd_req_t *req)
         cJSON_AddStringToObject(o, "name", c->name);
         cJSON_AddNumberToObject(o, "duration", c->duration_s);
         cJSON_AddNumberToObject(o, "fps", c->fps);
+        cJSON_AddBoolToObject(o, "color", c->colors != NULL);
         cJSON_AddItemToArray(clips, o);
     }
     cJSON *sd = cJSON_AddObjectToObject(j, "sd");
@@ -408,6 +409,7 @@ static esp_err_t h_library(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "duration", lib[i].duration_s);
         cJSON_AddNumberToObject(o, "fps", lib[i].fps);
         cJSON_AddBoolToObject(o, "valid", lib[i].valid);
+        cJSON_AddBoolToObject(o, "color", lib[i].color);
         cJSON_AddItemToArray(arr, o);
     }
     return send_json(req, j);

@@ -21,6 +21,7 @@ typedef struct {
     uint16_t fps;
     float duration_s;
     bool valid;                    // header readable and consistent
+    bool color;                    // has an LED colour track
 } library_clip_t;
 
 /** Mount the SD card and make sure the library folder exists. */

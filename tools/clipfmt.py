@@ -17,8 +17,15 @@ Keep in sync with main/Media_Store/clip_format.h.
     32  u32     audio length   (complete WAV file, 16-bit mono PCM)
     36  u32     video CRC32
     40  u32     audio CRC32
-    44  u8[16]  reserved (0)
+    44  u32     colour offset  (0 = no colour track; 4-byte aligned, after the audio)
+    48  u32     colour length  (3 bytes R,G,B per frame: the LED colour for that frame)
+    52  u32     colour CRC32
+    56  u8[4]   reserved (0)
     60  u32     header CRC32 (of bytes 0..59)
+
+The colour track (optional, "ambilight") was added without a version bump:
+bytes 44..59 used to be zero, so old clips have no track, and older firmware
+ignores the track (it only checks the video and audio ranges).
 
 Media partition (the active set in flash):
     sector 0 (4096 bytes): index
@@ -42,7 +49,7 @@ import zlib
 CLIP_MAGIC = b"BRUC"
 CLIP_VERSION = 1
 CLIP_HEADER_SIZE = 64
-_CLIP_FMT = "<4sHHHHHHIIIIIII16s"   # bytes 0..59
+_CLIP_FMT = "<4sHHHHHHIIIIIIIIII4s"   # bytes 0..59
 assert struct.calcsize(_CLIP_FMT) == 60
 
 STORE_MAGIC = b"BRST"
@@ -99,22 +106,29 @@ def wav_info(wav: bytes):
     raise ValueError("WAV has no data chunk")
 
 
-def build_clip(mjpeg: bytes, wav: bytes, fps: int) -> bytes:
+def build_clip(mjpeg: bytes, wav: bytes, fps: int, colors: bytes = b"") -> bytes:
+    """colors: optional LED colour track, 3 bytes (R, G, B) per frame."""
     width, height = jpeg_size(mjpeg)
     rate, ch, bits, _ = wav_info(wav)
     if (width, height) != (LCD_WIDTH, LCD_HEIGHT):
         raise ValueError(f"video is {width}x{height}, must be {LCD_WIDTH}x{LCD_HEIGHT}")
     if ch != 1 or bits != 16:
         raise ValueError(f"audio is {ch} ch / {bits} bit, must be mono 16-bit")
+    if len(colors) % 3:
+        raise ValueError("colour track must be 3 bytes per frame")
     video_off = CLIP_HEADER_SIZE
     audio_off = align(video_off + len(mjpeg), 4)
+    color_off = align(audio_off + len(wav), 4) if colors else 0
     head = struct.pack(
         _CLIP_FMT, CLIP_MAGIC, CLIP_VERSION, CLIP_HEADER_SIZE, fps, width, height, 0,
         count_jpeg_frames(mjpeg), video_off, len(mjpeg), audio_off, len(wav),
-        zlib.crc32(mjpeg), zlib.crc32(wav), bytes(16))
+        zlib.crc32(mjpeg), zlib.crc32(wav), color_off, len(colors),
+        zlib.crc32(colors) if colors else 0, bytes(4))
     head += struct.pack("<I", zlib.crc32(head))
-    pad = bytes(audio_off - video_off - len(mjpeg))
-    return head + mjpeg + pad + wav
+    out = head + mjpeg + bytes(audio_off - video_off - len(mjpeg)) + wav
+    if colors:
+        out += bytes(color_off - len(out)) + colors
+    return out
 
 
 def parse_clip(data: bytes) -> dict:
@@ -126,7 +140,7 @@ def parse_clip(data: bytes) -> dict:
         raise ValueError("header CRC mismatch")
     keys = ("magic", "version", "header_size", "fps", "width", "height", "_r0",
             "frames", "video_off", "video_len", "audio_off", "audio_len",
-            "video_crc", "audio_crc", "_r1")
+            "video_crc", "audio_crc", "color_off", "color_len", "color_crc", "_r1")
     h = dict(zip(keys, f))
     if h["version"] != CLIP_VERSION:
         raise ValueError(f"unsupported .clip version {h['version']}")
@@ -136,6 +150,11 @@ def parse_clip(data: bytes) -> dict:
         raise ValueError("video CRC mismatch")
     if zlib.crc32(data[h["audio_off"]:h["audio_off"] + h["audio_len"]]) != h["audio_crc"]:
         raise ValueError("audio CRC mismatch")
+    if h["color_len"]:
+        if h["color_off"] + h["color_len"] > len(data) or h["color_len"] % 3:
+            raise ValueError("bad colour track")
+        if zlib.crc32(data[h["color_off"]:h["color_off"] + h["color_len"]]) != h["color_crc"]:
+            raise ValueError("colour track CRC mismatch")
     rate, _, _, data_bytes = wav_info(data[h["audio_off"]:h["audio_off"] + h["audio_len"]])
     h["duration"] = max(h["frames"] / h["fps"], data_bytes / 2 / rate)
     h["audio_rate"] = rate

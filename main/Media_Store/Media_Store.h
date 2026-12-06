@@ -29,6 +29,8 @@ typedef struct {
     size_t audio_len;
     const uint8_t *raw;     // the whole .clip file
     size_t raw_len;
+    const uint8_t *colors;  // memory-mapped LED colour track (R,G,B per frame), or NULL
+    uint32_t color_frames;  // entries in it
 } media_clip_t;
 
 esp_err_t media_store_init(void);

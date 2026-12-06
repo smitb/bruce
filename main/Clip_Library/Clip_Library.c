@@ -23,6 +23,7 @@ typedef struct {
     size_t pos;
     uint32_t video_crc;
     uint32_t audio_crc;
+    uint32_t color_crc;
     bool header_ok;
 } clip_check_t;
 
@@ -61,6 +62,8 @@ static void check_feed(clip_check_t *c, const uint8_t *d, size_t len)
                                  c->pos, d, len);
         c->audio_crc = crc_range(c->audio_crc, c->h.audio_offset, c->h.audio_offset + c->h.audio_len,
                                  c->pos, d, len);
+        c->color_crc = crc_range(c->color_crc, c->h.color_offset, c->h.color_offset + c->h.color_len,
+                                 c->pos, d, len);
     }
     c->pos += len;
 }
@@ -70,7 +73,9 @@ static bool check_done(const clip_check_t *c)
     return c->header_ok &&
            (uint64_t)c->h.video_offset + c->h.video_len <= c->pos &&
            (uint64_t)c->h.audio_offset + c->h.audio_len <= c->pos &&
-           c->video_crc == c->h.video_crc && c->audio_crc == c->h.audio_crc;
+           (uint64_t)c->h.color_offset + c->h.color_len <= c->pos &&
+           c->video_crc == c->h.video_crc && c->audio_crc == c->h.audio_crc &&
+           (c->h.color_len == 0 || c->color_crc == c->h.color_crc);
 }
 
 /* ---------- library ---------- */
@@ -149,6 +154,7 @@ int clip_library_list(library_clip_t *out, int max)
             c->fps = h.fps;
             c->duration_s = (float)h.frame_count / h.fps;
             c->valid = (uint64_t)h.audio_offset + h.audio_len <= (uint64_t)st.st_size;
+            c->color = h.color_len > 0;
         }
         fclose(f);
         n++;

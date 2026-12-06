@@ -51,8 +51,8 @@ elif args.command == "list":
     for c in call("GET", "/library")["clips"]:
         flag = "*" if c["name"] in active else " "
         print(f"{flag} {c['name']:32s} {c['duration']:6.2f} s  {c['size'] / 1024:7.0f} KB"
-              f"{'' if c['valid'] else '  DAMAGED'}")
-    print("(* = on the ornament)")
+              f"{'  LED' if c.get('color') else '     '}{'' if c['valid'] else '  DAMAGED'}")
+    print("(* = on the ornament, LED = has an LED colour track)")
 elif args.command == "upload":
     for path in args.args:
         name = os.path.splitext(os.path.basename(path))[0]
