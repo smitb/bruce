@@ -10,6 +10,7 @@ audio_player_play(data, size, start_us);      // validates the WAV, returns imme
 audio_player_is_playing();                    // true until the last DMA buffer has played
 audio_player_stop();                          // waits up to 2 s
 audio_player_set_volume(0..100);              // default 100 (not saved), applies within ~¼ s
+audio_player_set_mute(true/false);            // silence without losing the volume; main.c saves it (bruce/mute)
 ```
 
 ## Format
@@ -20,7 +21,7 @@ audio_player_set_volume(0..100);              // default 100 (not saved), applie
 
 - The I2S channel is created for each clip at the WAV's sample rate and deleted afterwards, so the amp gets no clocks while idle.
 - The DMA buffers (4 × 1000 frames) are preloaded, then the channel is enabled at `start_us` — the same start time the video player uses. Measured start error is a few microseconds.
-- Samples are copied from flash in chunks, with the volume applied (squared curve, so 0–100 sounds roughly linear).
+- Samples are copied from flash in chunks, with the volume applied (squared curve, so 0–100 sounds roughly linear). Muted means volume 0: the clip still plays silently, so its length and the A/V timing don't change.
 - After the last write it waits for the queued DMA audio to play out before stopping the clock.
 
 ## Wiring

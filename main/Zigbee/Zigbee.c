@@ -30,7 +30,9 @@ static zigbee_on_off_callback_t s_on_off_callback = NULL;
 static zigbee_status_callback_t s_status_callback = NULL;
 static zigbee_upload_callback_t s_upload_callback = NULL;
 static zigbee_led_callback_t s_led_callback = NULL;
+static zigbee_mute_callback_t s_mute_callback = NULL;
 static bool s_led_initial = true;     // LED switch state at startup (set before zigbee_start)
+static bool s_mute_initial = false;   // mute switch state at startup (set before zigbee_start)
 static atomic_bool s_registered;      // endpoints exist: attributes can be set
 
 static void notify_status(zigbee_status_t status)
@@ -107,6 +109,16 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
         ESP_LOGI(TAG, "LED switch %s", on ? "ON" : "OFF");
         if (s_led_callback != NULL) {
             s_led_callback(on);
+        }
+    } else if (message->info.dst_endpoint == ZIGBEE_MUTE_ENDPOINT &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ON_OFF &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+               message->attribute.data.value) {
+        bool on = *(bool *)message->attribute.data.value;
+        ESP_LOGI(TAG, "Mute switch %s", on ? "ON" : "OFF");
+        if (s_mute_callback != NULL) {
+            s_mute_callback(on);
         }
     }
     return ret;
@@ -202,7 +214,7 @@ void esp_zb_app_signal_handler(esp_zb_app_signal_t *signal_struct)
 /**
  * @brief Create the Zigbee cluster list for an on/off endpoint (Basic, Identify, On/Off)
  *
- * Used for all endpoints: the light (play), the upload mode switch and the LED switch.
+ * Used for all endpoints: the light (play) and the upload mode, LED and mute switches.
  */
 static esp_zb_cluster_list_t *create_on_off_clusters(bool on)
 {
@@ -291,6 +303,15 @@ static void zigbee_task(void *pvParameters)
     };
     esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_led_initial), led_config);
 
+    // Endpoint 13: mute switch (ON = muted), starts in the saved state
+    esp_zb_endpoint_config_t mute_config = {
+        .endpoint = ZIGBEE_MUTE_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_ON_OFF_OUTPUT_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_mute_initial), mute_config);
+
     // Register the device
     esp_zb_device_register(ep_list);
     atomic_store(&s_registered, true);
@@ -376,6 +397,11 @@ void zigbee_register_led_callback(zigbee_led_callback_t callback)
     s_led_callback = callback;
 }
 
+void zigbee_register_mute_callback(zigbee_mute_callback_t callback)
+{
+    s_mute_callback = callback;
+}
+
 void zigbee_register_status_callback(zigbee_status_callback_t callback)
 {
     s_status_callback = callback;
@@ -418,4 +444,13 @@ void zigbee_set_led_switch(bool on)
         return;
     }
     set_on_off_attr(ZIGBEE_LED_ENDPOINT, on);
+}
+
+void zigbee_set_mute_switch(bool on)
+{
+    if (!atomic_load(&s_registered)) {
+        s_mute_initial = on;   // endpoint not created yet: start with this state
+        return;
+    }
+    set_on_off_attr(ZIGBEE_MUTE_ENDPOINT, on);
 }

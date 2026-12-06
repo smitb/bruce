@@ -6,6 +6,8 @@ A second endpoint is an On/Off Output, the **upload mode switch**. **ON** restar
 
 A third endpoint, also an On/Off Output, is the **LED switch**. It turns the RGB colour cycle during playback on or off. `main.c` saves the setting in NVS (`bruce/led`), and the endpoint starts in that state after a reboot.
 
+A fourth endpoint, also an On/Off Output, is the **mute switch**: **ON** mutes the audio, **OFF** unmutes it. Saved in the same way (`bruce/mute`). Muted clips still play, silently, with the same length.
+
 This module only reports On/Off commands, upload mode requests and network events to `main.c` through callbacks. It never touches the players or the LED.
 
 ## How it works
@@ -26,6 +28,7 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Endpoint 10 | On/Off Light (0x0100): playback |
 | Endpoint 11 | On/Off Output (0x0002): upload mode switch |
 | Endpoint 12 | On/Off Output (0x0002): LED switch |
+| Endpoint 13 | On/Off Output (0x0002): mute switch |
 | Manufacturer | mWerks |
 | Model | Ode to Bruce |
 
@@ -35,7 +38,7 @@ All endpoints have the same clusters:
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
 | Identify (0x0003) | Server | Present, but gives no visible response |
-| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) |
+| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) |
 
 ## Behaviour
 
@@ -46,6 +49,7 @@ All endpoints have the same clusters:
 | ON (endpoint 11) | Stop playback, report both switches OFF, restart into upload mode after 1 s. Zigbee is off until upload mode ends (*Done*, 10 idle minutes, or a firmware install) |
 | OFF (endpoint 11) | Nothing |
 | ON / OFF (endpoint 12) | Colour cycle during playback on / off, saved; takes effect immediately, also mid-clip. Status blinks and the upload mode blue are not affected |
+| ON / OFF (endpoint 13) | Mute / unmute, saved; takes effect within ¼ s, also mid-clip. The volume setting is kept |
 
 | Event | LED |
 |-------|-----|
@@ -58,7 +62,7 @@ All endpoints have the same clusters:
 
 ## Home Assistant / Zigbee2MQTT
 
-The device shows up as an on/off **light** plus two **switches** (upload mode, LED). Zigbee2MQTT names them after the endpoints; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload` and `state_led` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
+The device shows up as an on/off **light** plus three **switches** (upload mode, LED, mute). Zigbee2MQTT names them after the endpoints; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led` and `state_mute` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
@@ -93,10 +97,12 @@ This also wipes the clips in flash, so write them again afterwards from upload m
 | `zigbee_register_on_off_callback(cb)` | Called (in the Zigbee task) when an ON/OFF command arrives. `main.c` posts a PLAY/STOP event. |
 | `zigbee_register_upload_callback(cb)` | Called (in the Zigbee task) on ON on endpoint 11. `main.c` posts an upload mode event. |
 | `zigbee_register_led_callback(cb)` | Called (in the Zigbee task) on ON/OFF on endpoint 12. `main.c` posts an LED event. |
+| `zigbee_register_mute_callback(cb)` | Called (in the Zigbee task) on ON/OFF on endpoint 13. `main.c` posts a mute event. |
 | `zigbee_register_status_callback(cb)` | Network events (joined, rejoined, left) for LED feedback. |
 | `zigbee_set_on_off(on)` | Set and report the On/Off state from any task (takes the Zigbee lock). Used for console play and when playback ends, is stopped or fails. |
 | `zigbee_set_upload_switch(on)` | The same for endpoint 11; `main.c` reports OFF before restarting into upload mode. |
 | `zigbee_set_led_switch(on)` | Endpoint 12. Before `zigbee_start()` it sets the starting state (the saved setting); after that it sets and reports it (console `r`). |
+| `zigbee_set_mute_switch(on)` | The same for endpoint 13 (console `q`). |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
 | `zigbee_factory_reset()` | Erase the Zigbee network settings and restart. |
 

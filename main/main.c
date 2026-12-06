@@ -41,6 +41,9 @@ typedef enum {
     EVT_LED_ON,         // Zigbee LED switch: colour cycle during playback on/off
     EVT_LED_OFF,
     EVT_LED_TOGGLE,     // console 'r'
+    EVT_MUTE_ON,        // Zigbee mute switch
+    EVT_MUTE_OFF,
+    EVT_MUTE_TOGGLE,    // console 'q'
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
     EVT_LIB_EXPORT,
@@ -59,6 +62,7 @@ static play_mode_t s_play_mode = PLAY_RANDOM;
 static int s_next_clip;      // sequential mode
 static int s_last_clip = -1; // random mode: avoid repeating
 static bool s_led_enabled = true;   // colour cycle during playback (status blinks always show)
+static bool s_muted = false;        // audio muted (clips still play silently)
 
 static void post_event(app_event_t evt)
 {
@@ -97,15 +101,17 @@ static void load_selection(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        uint8_t mode = PLAY_RANDOM, led = 1;
+        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0;
         uint16_t next = 0;
         nvs_get_u8(h, "mode", &mode);
         nvs_get_u16(h, "next", &next);
         nvs_get_u8(h, "led", &led);
+        nvs_get_u8(h, "mute", &mute);
         nvs_close(h);
         s_play_mode = mode == PLAY_SEQUENTIAL ? PLAY_SEQUENTIAL : PLAY_RANDOM;
         s_next_clip = next;
         s_led_enabled = led != 0;
+        s_muted = mute != 0;
     }
 }
 
@@ -116,6 +122,7 @@ static void save_selection(void)
         nvs_set_u8(h, "mode", s_play_mode);
         nvs_set_u16(h, "next", s_next_clip);
         nvs_set_u8(h, "led", s_led_enabled);
+        nvs_set_u8(h, "mute", s_muted);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -136,6 +143,21 @@ static void led_event(app_event_t evt)
         RGB_Off();
     }
     ESP_LOGI(TAG, "LED during playback %s", on ? "on" : "off");
+}
+
+/** Mute switch events (playback task only), like led_event(). */
+static void mute_event(app_event_t evt)
+{
+    bool on = evt == EVT_MUTE_TOGGLE ? !s_muted : evt == EVT_MUTE_ON;
+    if (evt == EVT_MUTE_TOGGLE) {
+        zigbee_set_mute_switch(on);
+    }
+    if (on != s_muted) {
+        s_muted = on;
+        save_selection();
+    }
+    audio_player_set_mute(on);
+    ESP_LOGI(TAG, "Audio %s", on ? "muted" : "unmuted");
 }
 
 /** Pick the clip for the next ON (random without immediate repeat, or in order). */
@@ -211,6 +233,9 @@ static bool play_clip(const media_clip_t *clip)
             }
             if (evt == EVT_LED_ON || evt == EVT_LED_OFF || evt == EVT_LED_TOGGLE) {
                 led_event(evt);
+            }
+            if (evt == EVT_MUTE_ON || evt == EVT_MUTE_OFF || evt == EVT_MUTE_TOGGLE) {
+                mute_event(evt);
             }
             // Other requests (LED blinks, console L/E/A) are dropped while playing.
         }
@@ -315,6 +340,11 @@ static void playback_task(void *arg)
         case EVT_LED_TOGGLE:
             led_event(evt);
             break;
+        case EVT_MUTE_ON:
+        case EVT_MUTE_OFF:
+        case EVT_MUTE_TOGGLE:
+            mute_event(evt);
+            break;
         case EVT_LIB_LIST:
         case EVT_LIB_EXPORT:
         case EVT_LIB_ACTIVATE:
@@ -340,6 +370,11 @@ static void on_zigbee_led(bool on)
     post_event(on ? EVT_LED_ON : EVT_LED_OFF);
 }
 
+static void on_zigbee_mute(bool on)
+{
+    post_event(on ? EVT_MUTE_ON : EVT_MUTE_OFF);
+}
+
 static void fw_confirm_timer(void *arg)
 {
     post_event(EVT_FW_CONFIRM);
@@ -359,6 +394,7 @@ static void on_zigbee_status(zigbee_status_t status)
  * can be tested from a laptop without a coordinator (see tools/devlog.py):
  *   p = play, s = stop, m = toggle random/sequential,
  *   0-9 = volume 0-90 %, f = volume 100 %, r = LED during playback on/off,
+ *   q = mute on/off,
  *   L = list SD library, E = export flash clips to SD, A = activate whole SD library,
  *   U = restart into upload mode, N = leave upload mode
  */
@@ -370,7 +406,7 @@ static void console_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, r = LED, "
+    ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, r = LED, q = mute, "
                   "U/N = upload mode on/off, L/E/A = SD library list/export/activate");
     uint8_t c;
     while (1) {
@@ -392,6 +428,8 @@ static void console_task(void *arg)
             post_event(c == 'L' ? EVT_LIB_LIST : c == 'E' ? EVT_LIB_EXPORT : EVT_LIB_ACTIVATE);
         } else if (c == 'r') {
             post_event(EVT_LED_TOGGLE);
+        } else if (c == 'q') {
+            post_event(EVT_MUTE_TOGGLE);
         } else if (c == 'm') {
             s_play_mode = s_play_mode == PLAY_RANDOM ? PLAY_SEQUENTIAL : PLAY_RANDOM;
             save_selection();
@@ -454,14 +492,16 @@ void app_main(void)
         upload_mode_run();   // does not return
     }
 
-    // Before Zigbee starts: the LED switch starts in the saved state.
+    // Before Zigbee starts: the LED and mute switches start in the saved state.
     load_selection();
     zigbee_set_led_switch(s_led_enabled);
+    zigbee_set_mute_switch(s_muted);
 
     // Callbacks first, so no Zigbee event is missed during the rest of startup.
     zigbee_register_on_off_callback(on_zigbee_on_off);
     zigbee_register_upload_callback(on_zigbee_upload);
     zigbee_register_led_callback(on_zigbee_led);
+    zigbee_register_mute_callback(on_zigbee_mute);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
     if (ret == ESP_OK) {
@@ -474,6 +514,7 @@ void app_main(void)
     LCD_Init();
     mjpeg_player_init();
     audio_player_init();
+    audio_player_set_mute(s_muted);
     media_store_init();
     // Nothing to play: go and get clips, unless we just came from upload mode
     // (then stay here, so Zigbee keeps working and we don't loop).
