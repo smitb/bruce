@@ -1,4 +1,5 @@
 #include "LCD_Text.h"
+#include <stdlib.h>
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
@@ -32,6 +33,12 @@ esp_err_t lcd_canvas_init(void)
     esp_lcd_panel_disp_sleep(panel_handle, false);
     BK_Light(100);
     return ESP_OK;
+}
+
+void lcd_canvas_deinit(void)
+{
+    free(s_fb);
+    s_fb = NULL;
 }
 
 void lcd_canvas_fill(uint16_t color)

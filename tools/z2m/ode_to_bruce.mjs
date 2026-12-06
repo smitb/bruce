@@ -1,15 +1,68 @@
 // Zigbee2MQTT external converter for the "Ode to Bruce" ornament (mWerks).
 //
 // Without it Z2M generates a definition with switches named after the
-// endpoint numbers. With it the device has four switches:
-//   state_play    (endpoint 10)  ON plays a clip; the ornament turns it OFF when done
-//   state_upload  (endpoint 11)  ON restarts it into Wi-Fi upload mode (clips, firmware)
-//   state_led     (endpoint 12)  RGB colour cycle during playback on/off (saved)
-//   state_mute    (endpoint 13)  ON mutes the audio (saved)
+// endpoint numbers. With it the device has:
+//   state_play     (endpoint 10)  ON plays a clip; the ornament turns it OFF when done
+//   state_upload   (endpoint 11)  ON restarts it into Wi-Fi upload mode (clips, firmware)
+//   state_led      (endpoint 12)  RGB colour cycle during playback on/off (saved)
+//   state_mute     (endpoint 13)  ON mutes the audio (saved)
+//   volume         (endpoint 14)  0-100 % (saved)
+//   clip           (endpoint 15)  set N to play clip N; shows the playing clip, 0 when idle
+//   state_shuffle  (endpoint 16)  ON = random order, OFF = in order (saved)
+//   state_countdown (endpoint 17)  Christmas countdown on the idle screen on/off (saved)
 //
 // Install: copy to <z2m data>/external_converters/, restart Zigbee2MQTT, and
 // re-interview the ornament (Device > Interview) so it picks up new endpoints.
 import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
+import * as exposes from 'zigbee-herdsman-converters/lib/exposes';
+
+const e = exposes.presets;
+const ea = exposes.access;
+
+// Volume and clip number: the Analog Output present value on endpoints 14 and 15.
+const NUMBERS = {volume: 14, clip: 15};
+
+function analogNumbers() {
+    return {
+        isModernExtend: true,
+        exposes: [
+            e.numeric('volume', ea.ALL).withValueMin(0).withValueMax(100).withUnit('%')
+                .withDescription('Audio volume (saved on the ornament)'),
+            e.numeric('clip', ea.ALL).withValueMin(0).withValueMax(63)
+                .withDescription('Set N to play clip N; shows the clip that is playing, 0 when idle'),
+        ],
+        fromZigbee: [{
+            cluster: 'genAnalogOutput',
+            type: ['attributeReport', 'readResponse'],
+            convert: (model, msg) => {
+                if (msg.data.presentValue === undefined) return;
+                const key = Object.keys(NUMBERS).find((k) => NUMBERS[k] === msg.endpoint.ID);
+                if (key) return {[key]: Math.round(msg.data.presentValue)};
+            },
+        }],
+        toZigbee: [{
+            key: Object.keys(NUMBERS),
+            convertSet: async (entity, key, value, meta) => {
+                const endpoint = meta.device.getEndpoint(NUMBERS[key]);
+                await endpoint.write('genAnalogOutput', {presentValue: Number(value)});
+                return {state: {[key]: Number(value)}};
+            },
+            convertGet: async (entity, key, meta) => {
+                await meta.device.getEndpoint(NUMBERS[key]).read('genAnalogOutput', ['presentValue']);
+            },
+        }],
+        configure: [async (device, coordinatorEndpoint) => {
+            for (const id of Object.values(NUMBERS)) {
+                const endpoint = device.getEndpoint(id);
+                await endpoint.bind('genAnalogOutput', coordinatorEndpoint);
+                await endpoint.configureReporting('genAnalogOutput', [{
+                    attribute: 'presentValue', minimumReportInterval: 0,
+                    maximumReportInterval: 3600, reportableChange: 1,
+                }]);
+            }
+        }],
+    };
+}
 
 export default {
     zigbeeModel: ['Ode to Bruce'],
@@ -17,7 +70,8 @@ export default {
     vendor: 'mWerks',
     description: 'Christmas ornament that plays a video clip when switched on',
     extend: [
-        m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13}}),
-        m.onOff({endpointNames: ['play', 'upload', 'led', 'mute'], powerOnBehavior: false}),
+        m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16, countdown: 17}}),
+        m.onOff({endpointNames: ['play', 'upload', 'led', 'mute', 'shuffle', 'countdown'], powerOnBehavior: false}),
+        analogNumbers(),
     ],
 };
