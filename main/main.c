@@ -188,8 +188,8 @@ static const media_clip_t *pick_clip(void)
  */
 static bool play_clip(const media_clip_t *clip)
 {
-    ESP_LOGI(TAG, "Playing '%s' (%.2f s @ %u fps), free heap %u KB, largest block %u KB",
-             clip->name, clip->duration_s, clip->fps,
+    ESP_LOGI(TAG, "Playing '%s' (%.2f s @ %u fps%s), free heap %u KB, largest block %u KB",
+             clip->name, clip->duration_s, clip->fps, clip->colors ? ", LED colour track" : "",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DMA) / 1024),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_DMA) / 1024));
     // Video and audio share one start time, far enough ahead for both
@@ -214,6 +214,7 @@ static bool play_clip(const media_clip_t *clip)
     }
 
     uint8_t color = 0;
+    uint32_t led[3] = {0};   // smoothed colour track value, 8.8 fixed point
     while (mjpeg_player_is_playing() || audio_player_is_playing()) {
         app_event_t evt;
         if (xQueueReceive(s_events, &evt, pdMS_TO_TICKS(RGB_COLOR_STEP_MS)) == pdTRUE) {
@@ -239,7 +240,22 @@ static bool play_clip(const media_clip_t *clip)
             }
             // Other requests (LED blinks, console L/E/A) are dropped while playing.
         }
-        if (s_led_enabled) {
+        if (s_led_enabled && clip->colors) {
+            // Ambilight: the colour of the frame on screen now (same clock as the video)
+            int64_t t = esp_timer_get_time() - start_us;
+            uint32_t i = t < 0 ? 0 : (uint32_t)(t * clip->fps / 1000000);
+            if (i >= clip->color_frames) {
+                i = clip->color_frames - 1;
+            }
+            uint8_t rgb[3];
+            for (int k = 0; k < 3; k++) {
+                // Halfway to the target each step: smooths flicker, follows cuts in ~60 ms
+                uint32_t target = (uint32_t)clip->colors[i * 3 + k] * RGB_BRIGHTNESS / 255 << 8;
+                led[k] = (led[k] + target) / 2;
+                rgb[k] = led[k] >> 8;
+            }
+            Set_RGB(rgb[0], rgb[1], rgb[2]);
+        } else if (s_led_enabled) {
             Set_RGB_From_Data(color, RGB_BRIGHTNESS);
             color = (color + 1) % RGB_DATA_SIZE;
         }

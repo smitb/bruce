@@ -25,8 +25,8 @@ Names are 1–40 characters of letters, digits, space, `-`, `_` and `.`, and may
 
 ## How it works
 
-- **Streaming check**: every byte that comes in (upload) or goes out (activate) is fed through a checker that parses the 64-byte `clip_header_t` and computes the video and audio CRC32s on the fly, so a whole clip never has to be in RAM.
-- **Uploads** are written to `/sdcard/clips/upload.tmp`. A file whose header is invalid is rejected as soon as the first 64 bytes have arrived. Only when all bytes have arrived and both CRCs match is the temporary file renamed to `NAME.clip`, replacing an existing clip of that name. An interrupted upload never damages an existing clip.
+- **Streaming check**: every byte that comes in (upload) or goes out (activate) is fed through a checker that parses the 64-byte `clip_header_t` and computes the video, audio and colour track CRC32s on the fly, so a whole clip never has to be in RAM.
+- **Uploads** are written to `/sdcard/clips/upload.tmp`. A file whose header is invalid is rejected as soon as the first 64 bytes have arrived. Only when all bytes have arrived and all CRCs match is the temporary file renamed to `NAME.clip`, replacing an existing clip of that name. An interrupted upload never damages an existing clip.
 - **Activation** refuses a selection that is missing from the library or does not fit in the partition (`ESP_ERR_NO_MEM`), and at most 63 clips fit in the index. It then calls `media_store_begin/add/write/commit`, copying in 8 KB chunks and reporting progress through the callback. A clip that fails its CRC while copying is logged and left out (`Media_Store` skips it). After an SD read error it still commits, so the clips copied so far play.
 - **Export** (console `E`, in `main.c`) runs a normal upload with each clip's `raw` bytes from flash, so it gets the same checks.
 

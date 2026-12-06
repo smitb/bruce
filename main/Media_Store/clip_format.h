@@ -25,7 +25,10 @@ typedef struct __attribute__((packed)) {
     uint32_t audio_len;      // complete WAV file
     uint32_t video_crc;
     uint32_t audio_crc;
-    uint8_t  reserved1[16];
+    uint32_t color_offset;   // LED colour track (0 = none): R,G,B per frame
+    uint32_t color_len;
+    uint32_t color_crc;
+    uint8_t  reserved1[4];
     uint32_t header_crc;     // CRC of the 60 bytes before it
 } clip_header_t;
 static_assert(sizeof(clip_header_t) == 64, "clip header must be 64 bytes");
