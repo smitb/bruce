@@ -7,6 +7,7 @@
     tools/ornament delete "smpte bars"
     tools/ornament activate bruce yippee     # write this set to flash (in this order)
     tools/ornament done                      # leave upload mode
+    tools/ornament firmware build/bruce.bin  # OTA firmware update (restarts into normal mode)
 
 Host: --host or $ORNAMENT_HOST, default bruce.local.
 """
@@ -21,7 +22,7 @@ import urllib.request
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--host", default=os.environ.get("ORNAMENT_HOST", "bruce.local"))
-ap.add_argument("command", choices=["info", "list", "upload", "delete", "activate", "done"])
+ap.add_argument("command", choices=["info", "list", "upload", "delete", "activate", "done", "firmware"])
 ap.add_argument("args", nargs="*")
 args = ap.parse_args()
 base = f"http://{args.host}/api"
@@ -79,3 +80,12 @@ elif args.command == "activate":
 elif args.command == "done":
     call("POST", "/done")
     print("ornament restarting into normal mode")
+elif args.command == "firmware":
+    if len(args.args) != 1:
+        sys.exit("usage: ornament firmware build/bruce.bin")
+    before = call("GET", "/info")["firmware"]
+    data = open(args.args[0], "rb").read()
+    t = time.time()
+    r = call("POST", "/firmware", data, timeout=600)
+    print(f"{before} -> {r['version']}: {len(data) / 1024:.0f} KB in {time.time() - t:.1f} s; "
+          "ornament restarting into normal mode")

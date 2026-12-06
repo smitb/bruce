@@ -8,10 +8,11 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 
 - **Several scenes**: random (no immediate repeat) or in order, each at its own frame rate
 - **Synced A/V**: video and audio start on one shared timestamp; late video frames are skipped, so they never drift apart
-- **Zigbee**: appears as an On/Off light "Ode to Bruce" (mWerks); ON plays a scene, OFF stops it, and it switches itself OFF when the scene ends
+- **Zigbee**: appears as an On/Off light "Ode to Bruce" (mWerks); ON plays a scene, OFF stops it, and it switches itself OFF when the scene ends. Two more switches: one restarts it into upload mode, one turns the LED off during playback
 - **Upload mode**: a web page at `http://bruce.local` to add clips to the SD-card library and choose which ones the ornament plays
-- **Playback from flash**: the active set is copied into a 6.25 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
-- **RGB LED** colour cycle while playing; screen, backlight and amp are off when idle
+- **Firmware updates over Wi-Fi** (OTA) from the same page, with automatic rollback if the new firmware doesn't start
+- **Playback from flash**: the active set is copied into a 4.69 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
+- **RGB LED** colour cycle while playing (can be switched off over Zigbee); screen, backlight and amp are off when idle
 
 ## Hardware
 
@@ -83,7 +84,7 @@ tools/idf -p /dev/ttyACM0 flash monitor     # Ctrl+] leaves the monitor
 
 The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't connect: hold BOOT, tap RESET, release BOOT, retry. After changing `sdkconfig.defaults`, delete `sdkconfig` (it is generated).
 
-**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
+**Debug console** over the same USB port (no Zigbee needed): `tools/idf shell -c "python tools/devlog.py -t 20 p@2"` sends `p` (play) after 2 s and shows the log. Keys: `p` play, `s` stop, `m` random/sequential, `0`-`9`/`f` volume, `r` LED during playback on/off, `U`/`N` enter/leave upload mode, `L`/`E`/`A` SD library list/export/activate.
 
 ### Releases
 
@@ -93,21 +94,27 @@ The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't c
 git tag v0.1.0-alpha && git push origin v0.1.0-alpha
 ```
 
-Flashing a release without building (`pip install esptool`):
+**Updating over Wi-Fi (OTA)**: put the ornament in upload mode (Zigbee2MQTT `state_upload` ON, hold BOOT for 3 s, or console `U`), then install `bruce.bin` from a release or `build/` on the web page (*Firmware update*) or with `tools/ornament firmware build/bruce.bin`. The image goes into the other app slot (`ota_0`/`ota_1`); the ornament restarts into normal mode on it. The new firmware is on trial until it rejoins Zigbee or has run for a minute: if it crashes or restarts before that, the bootloader goes back to the previous one. NVS, pairing and clips stay.
+
+Flashing a release over USB without building (`pip install esptool`):
 
 ```bash
 # Fresh board: bootloader + partition table + app in one image. Also wipes NVS
-# (Wi-Fi credentials, play mode); Zigbee pairing and clips stay.
+# (Wi-Fi credentials, play mode); the Zigbee pairing stays.
 esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x0 bruce-v0.1.0-alpha-full.bin
-# Update: app only, keeps NVS, pairing and clips
-esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0x10000 bruce.bin
+# Update: app only (into the first slot, which then boots); keeps NVS, pairing and clips
+esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0xd000 ota_data_initial.bin 0x10000 bruce.bin
 ```
+
+**Coming from a firmware without OTA** (one `factory` app, 6.25 MB media): flash once over USB with the full image above or `tools/idf -p /dev/ttyACM0 flash`. The bootloader (rollback) and partition table must change, which only USB can do. The Zigbee pairing stays. NVS shrank to 16 KB, so Wi-Fi credentials and the play mode may be lost. The media partition moved, so the ornament finds no clips and starts upload mode: write a set again (or `tools/upload_media --usb` with a new `pack_media.py` image).
 
 ## Zigbee pairing
 
 1. Put the coordinator in pairing mode (Zigbee2MQTT: *Permit join*).
 2. The ornament joins by itself; the LED blinks green 3 times.
-3. It appears as **Ode to Bruce** (manufacturer mWerks). **ON** plays a scene, **OFF** stops it.
+3. It appears as **Ode to Bruce** (manufacturer mWerks). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots.
+
+Zigbee2MQTT names the two switches after the endpoint numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload` and `state_led`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11 and 12, re-interview it as well.
 
 Bluetooth is not used and is disabled to save flash and RAM. Wi-Fi only runs in upload mode, when Zigbee is off.
 
@@ -121,14 +128,15 @@ main/
   Media_Store/        active clips in the 'media' flash partition (+ clip_format.h)  (README)
   Clip_Library/       .clip files on the SD card, copy into Media_Store     (README)
   Upload_Mode/        Wi-Fi, web page (index.html), JSON API, status screen (README)
-  Zigbee/             On/Off light endpoint                                 (README)
+  Zigbee/             On/Off light + upload mode switch endpoints           (README)
   LCD_Driver/         ST7789T panel, backlight, text canvas + font          (README)
   SD_Card/            microSD on the shared SPI bus                         (README)
   RGB/                WS2812 status LED                                     (README)
 tools/                idf (Docker wrapper), encode_clip.py, pack_media.py, upload_media,
                       ornament (API client), devlog.py, clipfmt.py (formats),
-                      gen_font.py (regenerates the LCD font; needs Pillow)
-partitions.csv        app 1.56 MB | Zigbee | media 6.25 MB (8 MB flash)
+                      gen_font.py (regenerates the LCD font; needs Pillow),
+                      z2m/ode_to_bruce.mjs (Zigbee2MQTT external converter)
+partitions.csv        app slot 1.56 MB | Zigbee | app slot 1.56 MB | media 4.69 MB (8 MB flash)
 ```
 
 ## Troubleshooting
@@ -141,7 +149,9 @@ partitions.csv        app 1.56 MB | Zigbee | media 6.25 MB (8 MB flash)
 
 ## Known limitations / TODO
 
-- **Zigbee2MQTT controls**: not implemented yet. Upload mode, random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported.
+- **Zigbee2MQTT controls**: only play, upload mode and the LED. Random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported. The Z2M converter (`tools/z2m/ode_to_bruce.mjs`) has not been tested against a live Zigbee2MQTT yet.
+- **OTA has no authentication**: in upload mode anyone on the same network can install firmware (and clips). Upload mode only starts on request (BOOT button, console, Zigbee switch, or no clips), but anyone who controls the ornament in Zigbee2MQTT can make that request. Images are checked (chip, SHA-256, project name), not signed.
+- **App size is capped** at 1.56 MB per OTA slot (17 % free at the switch to OTA). Larger slots would mean moving the Zigbee partitions (re-pairing).
 - **Identify** cluster is present but gives no visible response.
 - **Zigbee factory reset** only by erasing the flash, which also wipes the clips. `zigbee_factory_reset()` exists, but no button or console key calls it.
 - **Volume** is not saved; it is back to 100 % after a reboot (the play mode is saved).

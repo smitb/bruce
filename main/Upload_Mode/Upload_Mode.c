@@ -17,6 +17,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_ota_ops.h"
 #include "esp_rom_crc.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -77,9 +78,20 @@ bool upload_mode_just_left(void)
     return left;
 }
 
+void firmware_confirm(void)
+{
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK &&
+        state == ESP_OTA_IMG_PENDING_VERIFY) {
+        ESP_LOGI(TAG, "New firmware %s works; keeping it", esp_app_get_description()->version);
+        esp_ota_mark_app_valid_cancel_rollback();
+    }
+}
+
 void upload_mode_request_restart(void)
 {
     ESP_LOGI(TAG, "Restarting into upload mode");
+    firmware_confirm();   // asked for on purpose, so this firmware works; don't roll back
     nvs_set_flag(NVS_KEY_UPLOAD, 1);
     esp_restart();
 }
@@ -360,6 +372,7 @@ static esp_err_t h_info(httpd_req_t *req)
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "wifi", s_net_desc);
     cJSON_AddStringToObject(j, "firmware", esp_app_get_description()->version);
+    cJSON_AddStringToObject(j, "slot", esp_ota_get_running_partition()->label);
     cJSON *flash = cJSON_AddObjectToObject(j, "flash");
     cJSON_AddNumberToObject(flash, "capacity", media_store_capacity());
     cJSON_AddNumberToObject(flash, "used", media_store_used());
@@ -548,6 +561,75 @@ static esp_err_t h_activate(httpd_req_t *req)
     return send_json(req, cJSON_CreateObject());
 }
 
+/** Firmware update: the body is an app image (build/bruce.bin), written to the other OTA slot. */
+static esp_err_t h_firmware(httpd_req_t *req)
+{
+    static uint8_t buf[CHUNK];
+    touch();
+    const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+    if (slot == NULL) {
+        return send_error(req, "500 Internal Server Error", "No OTA slot in the partition table (flash over USB once)");
+    }
+    if (req->content_len == 0 || req->content_len > slot->size) {
+        return send_error(req, "413 Payload Too Large", "Not a firmware image of this ornament (wrong size)");
+    }
+    if (atomic_exchange(&s_activating, true)) {
+        return send_error(req, "409 Conflict", "Busy writing to the ornament, try again shortly");
+    }
+
+    // Sequential writes erase as they go, so no long erase stalls the connection.
+    esp_ota_handle_t ota = 0;
+    esp_err_t ret = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota);
+    ui_status(ST_UPLOADING, "Receiving firmware");
+    size_t got = 0;
+    while (ret == ESP_OK && got < req->content_len) {
+        int r = httpd_req_recv(req, (char *)buf, MIN(sizeof(buf), req->content_len - got));
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            ret = ESP_ERR_INVALID_SIZE;   // connection lost
+            break;
+        }
+        ret = esp_ota_write(ota, buf, r);
+        got += r;
+        ui_progress(got, req->content_len);
+        touch();
+    }
+    if (ota) {
+        if (ret == ESP_OK) {
+            ret = esp_ota_end(ota);   // checks the image (chip, segments, SHA-256)
+        } else {
+            esp_ota_abort(ota);
+        }
+    }
+    // A valid ESP32-C6 image is not enough: it has to be this project's.
+    esp_app_desc_t desc;
+    if (ret == ESP_OK && (esp_ota_get_partition_description(slot, &desc) != ESP_OK ||
+                          strcmp(desc.project_name, esp_app_get_description()->project_name) != 0)) {
+        ret = ESP_ERR_INVALID_VERSION;
+    }
+    if (ret == ESP_OK) {
+        ret = esp_ota_set_boot_partition(slot);
+    }
+
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Firmware update failed: %s", esp_err_to_name(ret));
+        ui_status(ST_ERROR, "Firmware update failed");
+        atomic_store(&s_activating, false);
+        if (ret == ESP_ERR_OTA_VALIDATE_FAILED || ret == ESP_ERR_INVALID_VERSION) {
+            return send_error(req, "422 Unprocessable Entity", "Not a firmware image of this ornament (bruce.bin)");
+        }
+        return send_error(req, "500 Internal Server Error", "Firmware update failed; try again");
+    }
+    ESP_LOGI(TAG, "Firmware %s written to %s; restarting", desc.version, slot->label);
+    ui_status(ST_DONE, "Firmware %.20s, restarting", desc.version);
+    restart_soon(false);   // into normal mode on the new firmware; s_activating stays set
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "version", desc.version);
+    return send_json(req, j);
+}
+
 static esp_err_t h_progress(httpd_req_t *req)
 {
     touch();
@@ -615,6 +697,7 @@ static void start_http(void)
         { .uri = "/api/progress",  .method = HTTP_GET,    .handler = h_progress },
         { .uri = "/api/wifi",      .method = HTTP_POST,   .handler = h_wifi },
         { .uri = "/api/done",      .method = HTTP_POST,   .handler = h_done },
+        { .uri = "/api/firmware",  .method = HTTP_POST,   .handler = h_firmware },
     };
     for (int i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(server, &uris[i]);
@@ -639,6 +722,7 @@ void upload_mode_run(void)
     start_wifi();
     start_mdns();
     start_http();
+    firmware_confirm();   // a new firmware that got this far works
     touch();
     if (sd_ok) {
         ui_status(ST_IDLE, "%d clip(s) in flash. Waiting...", media_store_count());

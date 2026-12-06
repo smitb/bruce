@@ -12,9 +12,14 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # FreeRTOS
 CONFIG_FREERTOS_HZ=1000
 
-# Partition table: custom (factory app, Zigbee storage, media)
+# Partition table: custom (two OTA app slots, Zigbee storage, media)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# OTA: a new app must confirm itself (main.c, firmware_confirm()); if it
+# restarts before that, the bootloader goes back to the previous one.
+# Lives in the bootloader: takes effect only after flashing it over USB.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Bluetooth is not used; disabling it saves flash and RAM
 CONFIG_BT_ENABLED=n

@@ -7,6 +7,9 @@
  * Wi-Fi: joins the network saved from the web page; without one (or if it
  * can't connect) it opens its own network "Bruce-Upload", password on screen.
  * Leaves upload mode via the page's Done button or after 10 idle minutes.
+ *
+ * Also takes firmware updates (POST /api/firmware, OTA into the other app
+ * slot); see firmware_confirm() for the rollback.
  */
 #include <stdbool.h>
 
@@ -24,3 +27,10 @@ void upload_mode_exit_restart(void);
 
 /** Run upload mode (LCD_Init() and media_store_init() done). Does not return. */
 void upload_mode_run(void);
+
+/**
+ * Confirm the running firmware if it is a fresh OTA update still on trial
+ * (rollback enabled); otherwise does nothing. Until it is confirmed, any
+ * restart makes the bootloader go back to the previous firmware.
+ */
+void firmware_confirm(void);

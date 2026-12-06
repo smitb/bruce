@@ -1,17 +1,20 @@
 # ESP-IDF partition table for the Ode to Bruce ornament (ESP32-C6, 8 MB flash)
 # Name,   Type, SubType, Offset,  Size, Flags
-# Notes: 8MB flash = 0x800000 bytes total. Keep the factory and Zigbee
-# partitions at these offsets: moving zb_storage loses the Zigbee pairing.
-# Media partition must be 64KB aligned for memory mapping
-nvs,      data, nvs,     0x9000,  0x6000,
+# Notes: 8MB flash = 0x800000 bytes total. Keep the Zigbee partitions at these
+# offsets: moving zb_storage loses the Zigbee pairing.
+# Two app slots for OTA updates (upload mode, POST /api/firmware); otadata
+# says which one boots. Both slots end before zb_storage or start after it, so
+# a merged image written at 0x0 (bootloader..ota_0) never touches the pairing.
+nvs,      data, nvs,     0x9000,  0x4000,
+otadata,  data, ota,     0xd000,  0x2000,
 phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x190000,
+ota_0,    app,  ota_0,   0x10000, 0x190000,
 # Zigbee storage partition (required for network data persistence)
 zb_storage, data, fat,   0x1A0000, 0x10000,
 # Zigbee factory configuration (required by Zigbee stack)
 zb_fct,   data, fat,     0x1B0000, 0x1000,
+# 0x1B1000-0x1BFFFF unused: app partitions must be 64KB aligned
+ota_1,    app,  ota_1,   0x1C0000, 0x190000,
 # Media partition: the active clips (see tools/clipfmt.py). 64KB aligned for
-# memory mapping (0x1B1000-0x1BFFFF stays unused for that); runs to the end of
-# flash (6.25MB).
-media,    data, 0x40,    0x1C0000, 0x640000,
-
+# memory mapping; runs to the end of flash (4.69MB).
+media,    data, 0x40,    0x350000, 0x4B0000,
