@@ -31,7 +31,7 @@ tools/upload_media --usb build/media.bin                        # writes only th
 
 `tools/clipfmt.py` documents the `.clip` and media-partition formats; `main/Media_Store/clip_format.h` must match it.
 
-Upload mode from the laptop (device on the LAN as `bruce.local`): `tools/ornament info | list | upload FILES... | delete NAMES... | activate NAMES... | done | firmware build/bruce.bin`. Enter it with console `U` (`tools/idf shell -c "python tools/devlog.py -t 3 U@0.5"`), the BOOT button (3 s) or the Zigbee endpoint 11 switch; leave with `done` or console `N` (`firmware` also leaves it, restarting on the new app).
+Upload mode from the laptop (device on the LAN as `bruce.local`): `tools/ornament info | list | upload FILES... | delete NAMES... | activate NAMES... | done | firmware build/bruce.bin`. Enter it with console `U` (`tools/idf shell -c "python tools/devlog.py -t 3 U@0.5"`), the BOOT button (hold 3 s, release; holding 10 s instead does a Zigbee factory reset that keeps the clips) or the Zigbee endpoint 11 switch; leave with `done` or console `N` (`firmware` also leaves it, restarting on the new app).
 
 ## Architecture
 

@@ -44,6 +44,11 @@ typedef enum {
     EVT_MUTE_ON,        // Zigbee mute switch
     EVT_MUTE_OFF,
     EVT_MUTE_TOGGLE,    // console 'q'
+    EVT_IDENTIFY_ON,    // Zigbee Identify: blink white until it ends
+    EVT_IDENTIFY_OFF,
+    EVT_BTN_UPLOAD_ARMED,   // BOOT held 3 s: release now for upload mode (LED blue)
+    EVT_BTN_RESET_ARMED,    // BOOT held 10 s: release now for a Zigbee reset (LED red)
+    EVT_FACTORY_RESET,      // BOOT released after 10 s
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
     EVT_LIB_EXPORT,
@@ -63,6 +68,7 @@ static int s_next_clip;      // sequential mode
 static int s_last_clip = -1; // random mode: avoid repeating
 static bool s_led_enabled = true;   // colour cycle during playback (status blinks always show)
 static bool s_muted = false;        // audio muted (clips still play silently)
+static bool s_identify = false;     // Zigbee Identify running: blink white when idle
 
 static void post_event(app_event_t evt)
 {
@@ -160,6 +166,18 @@ static void mute_event(app_event_t evt)
     ESP_LOGI(TAG, "Audio %s", on ? "muted" : "unmuted");
 }
 
+/** Forget the Zigbee network (pairing) and restart; clips and settings stay. Does not return. */
+static void factory_reset(void)
+{
+    ESP_LOGW(TAG, "Zigbee factory reset: the ornament must be paired again");
+    zigbee_set_on_off(false);
+    // A firmware still on trial would be rolled back by the restart below
+    firmware_confirm();
+    Set_RGB(255, 0, 0);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    zigbee_factory_reset();
+}
+
 /** Pick the clip for the next ON (random without immediate repeat, or in order). */
 static const media_clip_t *pick_clip(void)
 {
@@ -227,6 +245,13 @@ static bool play_clip(const media_clip_t *clip)
                 stop_players();
                 RGB_Off();
                 enter_upload_mode();   // does not return
+            }
+            if (evt == EVT_FACTORY_RESET) {
+                stop_players();
+                factory_reset();   // does not return
+            }
+            if (evt == EVT_IDENTIFY_ON || evt == EVT_IDENTIFY_OFF) {
+                s_identify = evt == EVT_IDENTIFY_ON;   // blinks once the clip is over
             }
             if (evt == EVT_PLAY) {
                 ESP_LOGI(TAG, "Already playing, ON ignored");
@@ -300,11 +325,23 @@ static void library_command(app_event_t evt)
     clip_library_close();
 }
 
+#define IDENTIFY_BLINK_MS 250
+
 static void playback_task(void *arg)
 {
     app_event_t evt;
+    bool identify_lit = false;
     while (1) {
-        xQueueReceive(s_events, &evt, portMAX_DELAY);
+        if (!xQueueReceive(s_events, &evt, s_identify ? pdMS_TO_TICKS(IDENTIFY_BLINK_MS) : portMAX_DELAY)) {
+            // Identify running and nothing else to do: blink white
+            identify_lit = !identify_lit;
+            if (identify_lit) {
+                Set_RGB(255, 255, 255);
+            } else {
+                RGB_Off();
+            }
+            continue;
+        }
         switch (evt) {
         case EVT_PLAY: {
             const media_clip_t *clip = pick_clip();
@@ -350,6 +387,21 @@ static void playback_task(void *arg)
         case EVT_LIB_ACTIVATE:
             library_command(evt);
             break;
+        case EVT_IDENTIFY_ON:
+        case EVT_IDENTIFY_OFF:
+            s_identify = evt == EVT_IDENTIFY_ON;
+            identify_lit = false;
+            RGB_Off();
+            break;
+        case EVT_BTN_UPLOAD_ARMED:
+            Set_RGB(0, 0, 255);
+            break;
+        case EVT_BTN_RESET_ARMED:
+            Set_RGB(255, 0, 0);
+            break;
+        case EVT_FACTORY_RESET:
+            factory_reset();   // does not return
+            break;
         }
     }
 }
@@ -378,6 +430,11 @@ static void on_zigbee_mute(bool on)
 static void fw_confirm_timer(void *arg)
 {
     post_event(EVT_FW_CONFIRM);
+}
+
+static void on_zigbee_identify(bool on)
+{
+    post_event(on ? EVT_IDENTIFY_ON : EVT_IDENTIFY_OFF);
 }
 
 static void on_zigbee_status(zigbee_status_t status)
@@ -442,9 +499,15 @@ static void console_task(void *arg)
     }
 }
 
-/** Hold the BOOT button (GPIO9) for 3 s to restart into upload mode. */
+/**
+ * BOOT button (GPIO9), acted on when released:
+ *   held 3-10 s: restart into upload mode (LED turns blue at 3 s)
+ *   held 10 s or more: Zigbee factory reset (LED turns red at 10 s)
+ */
 #define BOOT_BUTTON_GPIO  GPIO_NUM_9
 #define BOOT_HOLD_MS      3000
+#define BOOT_RESET_MS     10000
+#define BOOT_POLL_MS      50
 
 static void button_task(void *arg)
 {
@@ -457,12 +520,25 @@ static void button_task(void *arg)
     gpio_config(&io);
     int held_ms = 0;
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(50));
-        held_ms = gpio_get_level(BOOT_BUTTON_GPIO) == 0 ? held_ms + 50 : 0;
-        if (held_ms >= BOOT_HOLD_MS) {
-            ESP_LOGI(TAG, "BOOT held: upload mode");
+        vTaskDelay(pdMS_TO_TICKS(BOOT_POLL_MS));
+        if (gpio_get_level(BOOT_BUTTON_GPIO) == 0) {
+            held_ms += BOOT_POLL_MS;
+            if (held_ms == BOOT_HOLD_MS) {
+                ESP_LOGI(TAG, "BOOT held 3 s: release for upload mode, keep holding for a Zigbee reset");
+                post_event(EVT_BTN_UPLOAD_ARMED);
+            } else if (held_ms == BOOT_RESET_MS) {
+                ESP_LOGW(TAG, "BOOT held 10 s: release for a Zigbee factory reset");
+                post_event(EVT_BTN_RESET_ARMED);
+            }
+            continue;
+        }
+        if (held_ms >= BOOT_RESET_MS) {
+            post_event(EVT_FACTORY_RESET);
+        } else if (held_ms >= BOOT_HOLD_MS) {
+            ESP_LOGI(TAG, "BOOT released: upload mode");
             upload_mode_request_restart();
         }
+        held_ms = 0;
     }
 }
 
@@ -502,6 +578,7 @@ void app_main(void)
     zigbee_register_upload_callback(on_zigbee_upload);
     zigbee_register_led_callback(on_zigbee_led);
     zigbee_register_mute_callback(on_zigbee_mute);
+    zigbee_register_identify_callback(on_zigbee_identify);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
     if (ret == ESP_OK) {

@@ -17,7 +17,7 @@ firmware_confirm();             // keep a new OTA firmware that is still on tria
 
 | How | Effect |
 |-----|--------|
-| BOOT button held 3 s (normal mode), console `U`, or Zigbee upload mode switch (endpoint 11) ON | sets `bruce/upload`, restarts into upload mode |
+| BOOT button held 3-10 s and released (normal mode), console `U`, or Zigbee upload mode switch (endpoint 11) ON | sets `bruce/upload`, restarts into upload mode |
 | No valid clips in flash at boot | same, unless `bruce/after_up` is set (just left upload mode), so an empty store can't cause a loop |
 | Page *Done* button (`POST /api/done`), console `N`, or 10 minutes without an HTTP request | clears `bruce/upload`, sets `bruce/after_up`, restarts into normal mode |
 | Firmware installed (`POST /api/firmware`) | same, on the new firmware |

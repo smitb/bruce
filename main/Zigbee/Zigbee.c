@@ -31,6 +31,7 @@ static zigbee_status_callback_t s_status_callback = NULL;
 static zigbee_upload_callback_t s_upload_callback = NULL;
 static zigbee_led_callback_t s_led_callback = NULL;
 static zigbee_mute_callback_t s_mute_callback = NULL;
+static zigbee_identify_callback_t s_identify_callback = NULL;
 static bool s_led_initial = true;     // LED switch state at startup (set before zigbee_start)
 static bool s_mute_initial = false;   // mute switch state at startup (set before zigbee_start)
 static atomic_bool s_registered;      // endpoints exist: attributes can be set
@@ -46,6 +47,15 @@ static void notify_status(zigbee_status_t status)
 static void start_commissioning(uint8_t mode)
 {
     esp_zb_bdb_start_top_level_commissioning(mode);
+}
+
+/** Identify started (identify_on != 0) or ended on an endpoint. */
+static void identify_notify(uint8_t identify_on)
+{
+    ESP_LOGI(TAG, "Identify %s", identify_on ? "start" : "stop");
+    if (s_identify_callback != NULL) {
+        s_identify_callback(identify_on != 0);
+    }
 }
 
 /**
@@ -319,6 +329,13 @@ static void zigbee_task(void *pvParameters)
     // Register the action handler callback
     esp_zb_core_action_handler_register(zb_action_handler);
 
+    // Identify on any endpoint makes the LED blink
+    const uint8_t endpoints[] = { ZIGBEE_HA_LIGHT_ENDPOINT, ZIGBEE_UPLOAD_ENDPOINT,
+                                  ZIGBEE_LED_ENDPOINT, ZIGBEE_MUTE_ENDPOINT };
+    for (int i = 0; i < sizeof(endpoints); i++) {
+        esp_zb_identify_notify_handler_register(endpoints[i], identify_notify);
+    }
+
     // Scan all Zigbee channels (11-26)
     esp_zb_set_primary_network_channel_set(ESP_ZB_TRANSCEIVER_ALL_CHANNELS_MASK);
 
@@ -378,7 +395,9 @@ bool zigbee_light_get_state(void)
 void zigbee_factory_reset(void)
 {
     ESP_LOGW(TAG, "Factory reset requested");
-    esp_zb_factory_reset();
+    esp_zb_lock_acquire(portMAX_DELAY);
+    esp_zb_factory_reset();   // erases zb_storage and restarts
+    esp_zb_lock_release();
 }
 
 void zigbee_register_on_off_callback(zigbee_on_off_callback_t callback)
@@ -400,6 +419,11 @@ void zigbee_register_led_callback(zigbee_led_callback_t callback)
 void zigbee_register_mute_callback(zigbee_mute_callback_t callback)
 {
     s_mute_callback = callback;
+}
+
+void zigbee_register_identify_callback(zigbee_identify_callback_t callback)
+{
+    s_identify_callback = callback;
 }
 
 void zigbee_register_status_callback(zigbee_status_callback_t callback)

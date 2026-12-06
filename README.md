@@ -30,7 +30,7 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 | SD card | 5 / 4 (+ LCD SCLK, MOSI) | MISO / CS |
 | MAX98357A | 19 / 20 / 18 | BCLK / DIN / LRC |
 | WS2812 | 8 | data |
-| BOOT button | 9 | hold 3 s: upload mode |
+| BOOT button | 9 | hold 3 s (LED blue) and release: upload mode; hold 10 s (LED red) and release: Zigbee reset |
 
 LCD and SD card share SPI2. The SD card is only used in upload mode (and by the debug console keys `L`/`E`/`A`); playback reads flash only.
 
@@ -61,7 +61,7 @@ No clips are included in this repository: make your own from films you own.
 
 ## Changing the clips (upload mode)
 
-1. **Enter upload mode**: hold the BOOT button for 3 s (or press `U` on the debug console). The screen shows **UPLOAD MODE** and where to connect. It also enters upload mode by itself when it has no clips.
+1. **Enter upload mode**: hold the BOOT button until the LED turns blue (3 s) and release it (or press `U` on the debug console). The screen shows **UPLOAD MODE** and where to connect. It also enters upload mode by itself when it has no clips.
 2. **Open the page**: `http://bruce.local` on your network. The first time, the ornament has no Wi-Fi settings and starts its own network **Bruce-Upload** (password on its screen): connect to it, open `http://192.168.4.1`, and save your home Wi-Fi under *Wi-Fi settings*.
 3. **Add clips to the library** (stored on the SD card), **tick the ones to play**, press **Write to ornament**, then **Done**. The ornament restarts, rejoins Zigbee (no re-pairing) and plays the new set.
 
@@ -94,7 +94,7 @@ The USB-C port is the C6's USB-Serial-JTAG (`/dev/ttyACM0`). If flashing can't c
 git tag v0.1.0-alpha && git push origin v0.1.0-alpha
 ```
 
-**Updating over Wi-Fi (OTA)**: put the ornament in upload mode (Zigbee2MQTT `state_upload` ON, hold BOOT for 3 s, or console `U`), then install `bruce.bin` from a release or `build/` on the web page (*Firmware update*) or with `tools/ornament firmware build/bruce.bin`. The image goes into the other app slot (`ota_0`/`ota_1`); the ornament restarts into normal mode on it. The new firmware is on trial until it rejoins Zigbee or has run for a minute: if it crashes or restarts before that, the bootloader goes back to the previous one. NVS, pairing and clips stay.
+**Updating over Wi-Fi (OTA)**: put the ornament in upload mode (Zigbee2MQTT `state_upload` ON, hold BOOT for 3 s and release, or console `U`), then install `bruce.bin` from a release or `build/` on the web page (*Firmware update*) or with `tools/ornament firmware build/bruce.bin`. The image goes into the other app slot (`ota_0`/`ota_1`); the ornament restarts into normal mode on it. The new firmware is on trial until it rejoins Zigbee or has run for a minute: if it crashes or restarts before that, the bootloader goes back to the previous one. NVS, pairing and clips stay.
 
 Flashing a release over USB without building (`pip install esptool`):
 
@@ -152,8 +152,6 @@ partitions.csv        app slot 1.56 MB | Zigbee | app slot 1.56 MB | media 4.69 
 - **Zigbee2MQTT controls**: only play, upload mode, LED and mute. Random/sequential and volume can't be set over Zigbee; for now they are only on the USB debug console. No metrics (play count, heap, ...) are reported. The Z2M converter (`tools/z2m/ode_to_bruce.mjs`) has not been tested against a live Zigbee2MQTT yet.
 - **OTA has no authentication**: in upload mode anyone on the same network can install firmware (and clips). Upload mode only starts on request (BOOT button, console, Zigbee switch, or no clips), but anyone who controls the ornament in Zigbee2MQTT can make that request. Images are checked (chip, SHA-256, project name), not signed.
 - **App size is capped** at 1.56 MB per OTA slot (17 % free at the switch to OTA). Larger slots would mean moving the Zigbee partitions (re-pairing).
-- **Identify** cluster is present but gives no visible response.
-- **Zigbee factory reset** only by erasing the flash, which also wipes the clips. `zigbee_factory_reset()` exists, but no button or console key calls it.
 - **Volume** is not saved; it is back to 100 % after a reboot (the play mode is saved).
 - **Clip names**: the device library accepts up to 40 characters of letters, digits, space and `-_.`. `pack_media.py` accepts any name under 48 bytes and doesn't check for duplicates, so a clip written over USB can have a name that console `E` (export to SD) rejects.
 - **Duration** shown by the laptop tools is the longer of video and audio; the device shows the video length.
