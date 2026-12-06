@@ -42,7 +42,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 | Cluster | Role | Description |
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
-| Identify (0x0003) | Server | Present, but gives no visible response |
+| Identify (0x0003) | Server | The LED blinks white while identifying (any endpoint) |
 | On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / shuffle (16) |
 | Analog Output (0x000D) | Server | Present value (0x0055, single float): volume (14) / clip number (15); min/max and description attributes set |
 
@@ -67,6 +67,8 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 | ON but no clips in flash | 3x red blink, switch goes back OFF |
 | Playback | colour cycling (off with the LED switch) |
 | Upload mode | dim blue |
+| Identify | white blink until the identify time is over (after the clip, if one is playing) |
+| BOOT held 3 s / 10 s | blue / red |
 | Idle | off |
 
 ## Home Assistant / Zigbee2MQTT
@@ -88,14 +90,14 @@ automation:
 
 ## Factory reset
 
-Erase the flash and flash the firmware again:
+Hold the BOOT button for 10 s: the LED turns blue at 3 s and red at 10 s. Release it while it is red. The ornament forgets its network and restarts, then searches for a network to join. Remove it from Zigbee2MQTT first (or afterwards), and permit joining to pair it again. Clips, settings (NVS) and the firmware stay. Releasing between 3 and 10 s enters upload mode instead.
+
+Erasing the flash also resets the pairing, but wipes the clips too:
 
 ```bash
 tools/idf -p /dev/ttyACM0 erase-flash
 tools/idf -p /dev/ttyACM0 flash
 ```
-
-This also wipes the clips in flash, so write them again afterwards from upload mode or with `tools/upload_media --usb`. `zigbee_factory_reset()` exists in the API, but the firmware has no button or console key that calls it.
 
 ## API
 
@@ -107,6 +109,7 @@ This also wipes the clips in flash, so write them again afterwards from upload m
 | `zigbee_register_upload_callback(cb)` | Called (in the Zigbee task) on ON on endpoint 11. `main.c` posts an upload mode event. |
 | `zigbee_register_led_callback(cb)` | Called (in the Zigbee task) on ON/OFF on endpoint 12. `main.c` posts an LED event. |
 | `zigbee_register_mute_callback(cb)` | Called (in the Zigbee task) on ON/OFF on endpoint 13. `main.c` posts a mute event. |
+| `zigbee_register_identify_callback(cb)` | Called (in the Zigbee task) when Identify starts or ends on any endpoint. `main.c` blinks the LED white. |
 | `zigbee_register_status_callback(cb)` | Network events (joined, rejoined, left) for LED feedback. |
 | `zigbee_set_on_off(on)` | Set and report the On/Off state from any task (takes the Zigbee lock). Used for console play and when playback ends, is stopped or fails. |
 | `zigbee_set_upload_switch(on)` | The same for endpoint 11; `main.c` reports OFF before restarting into upload mode. |
@@ -116,13 +119,13 @@ This also wipes the clips in flash, so write them again afterwards from upload m
 | `zigbee_set_volume(percent)`, `zigbee_set_shuffle_switch(on)` | Like `zigbee_set_led_switch()`, for endpoints 14 and 16. |
 | `zigbee_set_clip(number)` | Report the playing clip (1-based), or 0 when idle (endpoint 15). |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |
-| `zigbee_factory_reset()` | Erase the Zigbee network settings and restart. |
+| `zigbee_factory_reset()` | Erase the Zigbee network settings and restart (any task; takes the lock). `main.c` calls it after BOOT is held 10 s, after `firmware_confirm()`. |
 
 Callbacks run in the Zigbee task and must only post events. Any other task must hold `esp_zb_lock_acquire/release` around `esp_zb_*` calls.
 
 ## Troubleshooting
 
-- **Won't join**: make sure the coordinator permits joining, and check the serial log (`tools/idf -p /dev/ttyACM0 monitor`). If it still won't join, do a factory reset (see above).
+- **Won't join**: make sure the coordinator permits joining, and check the serial log (`tools/idf -p /dev/ttyACM0 monitor`). If it still won't join, do a factory reset (BOOT 10 s, see above).
 - **Nothing plays on ON (3 red blinks)**: there are no clips in flash. Check the `MEDIA_STORE` lines in the boot log, then write a set from upload mode.
 - **Build errors about Zigbee headers**: `tools/idf fullclean && tools/idf build`. This needs ESP-IDF 5.3 or later; `tools/idf` uses 5.3.2.
 

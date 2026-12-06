@@ -96,6 +96,9 @@ typedef void (*zigbee_clip_callback_t)(int number);
 /** Callback for the shuffle switch, @p on = random (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_shuffle_callback_t)(bool on);
 
+/** Callback for Identify start/stop on any endpoint (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_identify_callback_t)(bool on);
+
 /** Network events for user feedback (e.g. LED blinks). */
 typedef enum {
     ZIGBEE_STATUS_JOINED,     // joined a network after steering
@@ -146,6 +149,7 @@ bool zigbee_light_get_state(void);
  * 
  * Clears all Zigbee network settings and restarts.
  * The device will need to be paired again after reset.
+ * Any task (takes the Zigbee stack lock). Does not return.
  */
 void zigbee_factory_reset(void);
 
@@ -182,6 +186,11 @@ void zigbee_register_clip_callback(zigbee_clip_callback_t callback);
 
 /** @brief Register a callback for the shuffle switch (endpoint 16) */
 void zigbee_register_shuffle_callback(zigbee_shuffle_callback_t callback);
+
+/**
+ * @brief Register a callback for Identify (the coordinator asks the device to show itself)
+ */
+void zigbee_register_identify_callback(zigbee_identify_callback_t callback);
 
 /**
  * @brief Register a callback for network status changes (runs in the Zigbee task; keep it short).
