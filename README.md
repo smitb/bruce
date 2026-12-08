@@ -4,6 +4,8 @@
 
 An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG video on a 172x320 ST7789T LCD, audio through a MAX98357A amp) when it's switched ON over Zigbee. Clips are managed from a web page over Wi-Fi; the SD card inside the ornament never has to come out.
 
+<img src="docs/images/finished-ornament.jpg" alt="The finished ornament hanging in a Christmas tree, its screen showing the idle countdown: 17 days until Christmas" height="500">
+
 ## Features
 
 - **Several scenes**: random (no immediate repeat) or in order, each at its own frame rate
