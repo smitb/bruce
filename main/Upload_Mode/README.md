@@ -26,7 +26,7 @@ While in upload mode the LED is dim blue and the LCD shows how to reach the page
 
 ## Wi-Fi
 
-1. If Wi-Fi credentials were saved, it joins that network as a station (up to 15 s, 5 retries). The screen shows `http://bruce.local` and the IP address.
+1. If Wi-Fi credentials were saved, it joins that network as a station (up to 15 s, 5 retries). The screen shows `http://bruce.local` and the IP address. Wi-Fi power save is off in this mode: in modem sleep the station misses multicast and `bruce.local` (mDNS) is not answered.
 2. Otherwise it opens its own network **Bruce-Upload** (WPA2, channel 6, at most 3 clients) and shows the password on screen. The password is derived from the MAC, so it stays the same for a device. The page is at `http://192.168.4.1`.
 
 The access point runs in APSTA mode so the page can still save home-network credentials (`POST /api/wifi`). They are stored by the Wi-Fi driver itself (`esp_wifi_set_config`), and the device restarts, still in upload mode, to join that network. mDNS announces `bruce.local` with an `_http._tcp` service.
