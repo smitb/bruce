@@ -35,6 +35,33 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 
 LCD and SD card share SPI2. The SD card is only used in upload mode (and by the debug console keys `L`/`E`/`A`); playback reads flash only.
 
+### Wiring
+
+Also needed:
+
+- 3x female-female Dupont wires, 10 cm (I2S signals)
+- 4x female-male Dupont wires, 10 cm (power and ground into the Wagos)
+- 4x small insulated wire end ferrules: 2 for the speaker, 2 for the power lead
+- 2x Wago 3-way lever terminal blocks: Wago 1 = GND, Wago 2 = 5 V
+- Some tape to insulate the amplifier board from the rest
+- Soldering iron to solder the header pins and screw terminal onto the amplifier
+
+| From | To |
+|------|----|
+| AMP LRC | ESP32 GPIO 18 |
+| AMP BCLK | ESP32 GPIO 19 |
+| AMP DIN | ESP32 GPIO 20 |
+| AMP GND | Wago 1 (GND) |
+| AMP Vin | Wago 2 (5 V) |
+| ESP32 GND | Wago 1 (GND) |
+| ESP32 5V | Wago 2 (5 V) |
+| Power lead black | Wago 1 (GND) |
+| Power lead red | Wago 2 (5 V) |
+| AMP + | speaker red |
+| AMP − | speaker black |
+
+The power lead feeds the board and the amp in parallel through the Wagos, so the amp's current doesn't go through the board.
+
 ### Enclosure
 
 Printable STLs are in [`ornament/`](ornament/) (source: the [Onshape model](https://cad.onshape.com/documents/d975b05fcb914f2ddbb4c85d/w/9805346ad56bb09853e6f7c1/e/cb73d2023f97a90c55c3d3b9)):
