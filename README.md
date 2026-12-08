@@ -15,7 +15,7 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 - **Firmware updates over Wi-Fi** (OTA) from the same page, with automatic rollback if the new firmware doesn't start
 - **Playback from flash**: the active set is copied into a 4.69 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
 - **RGB LED** follows the colours of the video while playing ("ambilight", or a colour cycle for clips without a colour track; can be switched off over Zigbee); amp off when idle
-- **Christmas countdown** on the screen while idle ("19 days until Christmas", a tree in the snow), dimmed, 07:00-23:00, with the time from the Zigbee coordinator; switchable over Zigbee
+- **Christmas countdown** on the screen while idle ("19 days until Christmas", a tree in the snow), dimmed, 07:00-23:00 by default, with the time from the Zigbee coordinator; switch and hours settable over Zigbee
 
 ## Hardware
 
@@ -146,9 +146,9 @@ esptool.py --chip esp32c6 -p /dev/ttyACM0 write_flash 0xd000 ota_data_initial.bi
 
 1. Put the coordinator in pairing mode (Zigbee2MQTT: *Permit join*).
 2. The ornament joins by itself; the LED blinks green 3 times.
-3. It appears as **Ode to Bruce** (manufacturer Nakatomi). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots. Endpoint 13 is the mute switch: **ON** mutes the audio (also saved). Endpoint 14 is the volume (0-100 %, saved), endpoint 15 the clip number (write N to play clip N, numbered as on the upload page, "on ornament · #N"; 0 stops; it shows the clip that is playing, 0 when idle), endpoint 16 the shuffle switch (**ON** random, **OFF** in order, saved). Endpoint 17 is the countdown switch: **ON** shows the Christmas countdown on the screen while idle (saved). The ornament takes its clock from the coordinator (Zigbee Time cluster); Zigbee2MQTT answers those requests by itself.
+3. It appears as **Ode to Bruce** (manufacturer Nakatomi). Endpoint 10 is the scene: **ON** plays one, **OFF** stops it. Endpoint 11 is the upload mode switch: **ON** restarts the ornament into upload mode (Wi-Fi, web page) for clips or a firmware update; it reports it OFF first, and Zigbee is off until you leave upload mode. Endpoint 12 is the LED switch: **OFF** keeps the RGB LED dark during playback (status blinks still show); it is saved across reboots. Endpoint 13 is the mute switch: **ON** mutes the audio (also saved). Endpoint 14 is the volume (0-100 %, saved), endpoint 15 the clip number (write N to play clip N, numbered as on the upload page, "on ornament · #N"; 0 stops; it shows the clip that is playing, 0 when idle), endpoint 16 the shuffle switch (**ON** random, **OFF** in order, saved). Endpoint 17 is the countdown switch: **ON** shows the Christmas countdown on the screen while idle (saved). Endpoints 18 and 19 set its hours in local time: from (0-23, default 7) and until (0-24, default 23), saved; from later than until runs past midnight, equal shows it all day. The ornament takes its clock from the coordinator (Zigbee Time cluster); Zigbee2MQTT answers those requests by itself.
 
-Zigbee2MQTT names the switches after the endpoint numbers and doesn't know what to do with the volume and clip numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload`, `state_led`, `state_mute`, `volume`, `clip`, `state_shuffle` and `state_countdown`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11-17, re-interview it as well.
+Zigbee2MQTT names the switches after the endpoint numbers and doesn't know what to do with the volume and clip numbers. The external converter [`tools/z2m/ode_to_bruce.mjs`](tools/z2m/ode_to_bruce.mjs) names them `state_play`, `state_upload`, `state_led`, `state_mute`, `volume`, `clip`, `state_shuffle`, `state_countdown`, `countdown_from` and `countdown_until`: copy it to Z2M's `external_converters/` folder, restart Z2M and re-interview the ornament. After updating from a firmware without endpoints 11-19, re-interview it as well.
 
 Bluetooth is not used and is disabled to save flash and RAM. Wi-Fi only runs in upload mode, when Zigbee is off.
 
@@ -190,7 +190,7 @@ partitions.csv        app slot 1.56 MB | Zigbee | app slot 1.56 MB | media 4.69 
 - **Clip names**: the device library accepts up to 40 characters of letters, digits, space and `-_.`. `pack_media.py` accepts any name under 48 bytes and doesn't check for duplicates, so a clip written over USB can have a name that console `E` (export to SD) rejects.
 - **Duration** shown by the laptop tools is the longer of video and audio; the device shows the video length.
 - **Debug console in upload mode**: only `U`/`N` and logs are meaningful there; `p`/`s`/`L`/`E`/`A` aren't handled, and `p` may crash because Zigbee isn't running.
-- **Countdown clock**: only from the Zigbee coordinator (no RTC, no NTP in normal mode). Not yet tested against a live Zigbee2MQTT; if the coordinator doesn't answer Time reads, the screen stays dark. Night hours (23:00-07:00) are fixed.
+- **Countdown clock**: only from the Zigbee coordinator (no RTC, no NTP in normal mode). Not yet tested against a live Zigbee2MQTT; if the coordinator doesn't answer Time reads, the screen stays dark.
 - **Long Wi-Fi names** are clipped on the upload-mode screen.
 - **`tools/devlog.py`** defaults to `/dev/ttyACM0` and ignores `ESPPORT`; pass `-p` for another port.
 

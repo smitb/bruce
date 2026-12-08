@@ -81,6 +81,16 @@ extern "C" {
 #define ZIGBEE_COUNTDOWN_ENDPOINT 17
 
 /**
+ * @brief Zigbee endpoints for the countdown hours (Analog Output, present value = hour)
+ *
+ * The countdown shows from hour FROM (0-23) until hour UNTIL (0-24) local
+ * time; FROM > UNTIL runs past midnight, FROM == UNTIL means all day (saved
+ * by main.c).
+ */
+#define ZIGBEE_COUNTDOWN_FROM_ENDPOINT 18
+#define ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT 19
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
@@ -110,6 +120,9 @@ typedef void (*zigbee_identify_callback_t)(bool on);
 
 /** Callback for the countdown switch (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_countdown_callback_t)(bool on);
+
+/** Callback for a written countdown hour: @p until false = from (0-23), true = until (0-24) (Zigbee task; only post an event). */
+typedef void (*zigbee_countdown_hour_callback_t)(bool until, int hour);
 
 /** Callback after the clock was set from the coordinator (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_time_callback_t)(void);
@@ -210,6 +223,9 @@ void zigbee_register_identify_callback(zigbee_identify_callback_t callback);
 /** @brief Register a callback for the countdown switch (endpoint 17) */
 void zigbee_register_countdown_callback(zigbee_countdown_callback_t callback);
 
+/** @brief Register a callback for the countdown hours (endpoints 18 and 19) */
+void zigbee_register_countdown_hour_callback(zigbee_countdown_hour_callback_t callback);
+
 /** @brief Register a callback for time sync from the coordinator */
 void zigbee_register_time_callback(zigbee_time_callback_t callback);
 
@@ -285,6 +301,11 @@ void zigbee_set_shuffle_switch(bool on);
  * @brief Set the countdown switch (endpoint 17); same rules as zigbee_set_led_switch().
  */
 void zigbee_set_countdown_switch(bool on);
+
+/**
+ * @brief Set the countdown hours (endpoints 18 and 19); before zigbee_start() they become the initial values.
+ */
+void zigbee_set_countdown_hours(int from, int until);
 
 #ifdef __cplusplus
 }

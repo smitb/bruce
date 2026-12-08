@@ -10,6 +10,9 @@
 //   clip           (endpoint 15)  set N to play clip N (# on the upload page), 0 stops; shows the playing clip, 0 when idle
 //   state_shuffle  (endpoint 16)  ON = random order, OFF = in order (saved)
 //   state_countdown (endpoint 17)  Christmas countdown on the idle screen on/off (saved)
+//   countdown_from  (endpoint 18)  hour (0-23) the countdown comes on (saved, default 7)
+//   countdown_until (endpoint 19)  hour (0-24) it goes off (saved, default 23); from > until runs
+//                                  past midnight, from = until shows it all day
 //
 // Install: copy to <z2m data>/external_converters/, restart Zigbee2MQTT, and
 // re-interview the ornament (Device > Interview) so it picks up new endpoints.
@@ -19,8 +22,8 @@ import * as exposes from 'zigbee-herdsman-converters/lib/exposes';
 const e = exposes.presets;
 const ea = exposes.access;
 
-// Volume and clip number: the Analog Output present value on endpoints 14 and 15.
-const NUMBERS = {volume: 14, clip: 15};
+// Volume, clip number and countdown hours: the Analog Output present value on endpoints 14, 15, 18 and 19.
+const NUMBERS = {volume: 14, clip: 15, countdown_from: 18, countdown_until: 19};
 
 function analogNumbers() {
     return {
@@ -33,6 +36,13 @@ function analogNumbers() {
             e.numeric('clip', ea.ALL).withValueMin(0).withLabel('Play clip number')
                 .withDescription('Write N to play clip N (numbered as on the upload page), 0 stops. ' +
                     'Shows the clip that is playing, 0 when idle'),
+            e.numeric('countdown_from', ea.ALL).withValueMin(0).withValueMax(23).withUnit('h')
+                .withLabel('Countdown from')
+                .withDescription('Hour the Christmas countdown comes on (local time, saved on the ornament)'),
+            e.numeric('countdown_until', ea.ALL).withValueMin(0).withValueMax(24).withUnit('h')
+                .withLabel('Countdown until')
+                .withDescription('Hour the countdown goes off; earlier than "from" runs past midnight, ' +
+                    'equal to "from" shows it all day'),
         ],
         fromZigbee: [{
             cluster: 'genAnalogOutput',
@@ -73,7 +83,8 @@ export default {
     vendor: 'Nakatomi',
     description: 'Christmas ornament that plays a video clip when switched on',
     extend: [
-        m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16, countdown: 17}}),
+        m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16,
+            countdown: 17, countdown_from: 18, countdown_until: 19}}),
         m.onOff({endpointNames: ['play', 'upload', 'led', 'mute', 'shuffle', 'countdown'], powerOnBehavior: false}),
         analogNumbers(),
     ],

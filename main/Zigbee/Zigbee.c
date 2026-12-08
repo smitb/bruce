@@ -45,6 +45,9 @@ static bool s_shuffle_initial = true; // shuffle switch state at startup (set be
 static zigbee_countdown_callback_t s_countdown_callback = NULL;
 static zigbee_time_callback_t s_time_callback = NULL;
 static bool s_countdown_initial = true;   // countdown switch state at startup (set before zigbee_start)
+static zigbee_countdown_hour_callback_t s_countdown_hour_callback = NULL;
+static float s_countdown_from_initial = 7;    // countdown hours at startup (set before zigbee_start)
+static float s_countdown_until_initial = 23;
 
 // Time sync with the coordinator (Time cluster client on the light endpoint)
 #define TIME_COORDINATOR_ENDPOINT 1
@@ -230,7 +233,9 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
             s_shuffle_callback(on);
         }
     } else if ((message->info.dst_endpoint == ZIGBEE_VOLUME_ENDPOINT ||
-                message->info.dst_endpoint == ZIGBEE_CLIP_ENDPOINT) &&
+                message->info.dst_endpoint == ZIGBEE_CLIP_ENDPOINT ||
+                message->info.dst_endpoint == ZIGBEE_COUNTDOWN_FROM_ENDPOINT ||
+                message->info.dst_endpoint == ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT) &&
                message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT &&
                message->attribute.id == ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_PRESENT_VALUE_ID &&
                message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_SINGLE &&
@@ -243,11 +248,19 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
             if (s_volume_callback != NULL) {
                 s_volume_callback(n);
             }
-        } else {
+        } else if (message->info.dst_endpoint == ZIGBEE_CLIP_ENDPOINT) {
             n = n < 0 ? 0 : n;
             ESP_LOGI(TAG, "Clip %d requested%s", n, n ? "" : " (stop)");
             if (s_clip_callback != NULL) {
                 s_clip_callback(n);
+            }
+        } else {
+            bool until = message->info.dst_endpoint == ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT;
+            int max = until ? 24 : 23;
+            n = n < 0 ? 0 : n > max ? max : n;
+            ESP_LOGI(TAG, "Countdown %s hour set to %d", until ? "until" : "from", n);
+            if (s_countdown_hour_callback != NULL) {
+                s_countdown_hour_callback(until, n);
             }
         }
     } else if (message->info.dst_endpoint == ZIGBEE_COUNTDOWN_ENDPOINT &&
@@ -532,6 +545,22 @@ static void zigbee_task(void *pvParameters)
     };
     esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_countdown_initial), countdown_config);
 
+    // Endpoints 18 and 19: countdown hours (from 0-23, until 0-24), start at the saved values
+    static char from_desc[] = {14, 'C', 'o', 'u', 'n', 't', 'd', 'o', 'w', 'n', ' ', 'f', 'r', 'o', 'm'};
+    static char until_desc[] = {15, 'C', 'o', 'u', 'n', 't', 'd', 'o', 'w', 'n', ' ', 'u', 'n', 't', 'i', 'l'};
+    esp_zb_endpoint_config_t from_config = {
+        .endpoint = ZIGBEE_COUNTDOWN_FROM_ENDPOINT,
+        .app_profile_id = ESP_ZB_AF_HA_PROFILE_ID,
+        .app_device_id = ESP_ZB_HA_CUSTOM_ATTR_DEVICE_ID,
+        .app_device_version = 0,
+    };
+    esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(s_countdown_from_initial, 0, 23, from_desc),
+                          from_config);
+    esp_zb_endpoint_config_t until_config = from_config;
+    until_config.endpoint = ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT;
+    esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(s_countdown_until_initial, 0, 24, until_desc),
+                          until_config);
+
     // Register the device
     esp_zb_device_register(ep_list);
     atomic_store(&s_registered, true);
@@ -544,7 +573,8 @@ static void zigbee_task(void *pvParameters)
     // Identify on any endpoint makes the LED blink
     const uint8_t endpoints[] = { ZIGBEE_HA_LIGHT_ENDPOINT, ZIGBEE_UPLOAD_ENDPOINT,
                                   ZIGBEE_LED_ENDPOINT, ZIGBEE_MUTE_ENDPOINT, ZIGBEE_VOLUME_ENDPOINT,
-                                  ZIGBEE_CLIP_ENDPOINT, ZIGBEE_SHUFFLE_ENDPOINT, ZIGBEE_COUNTDOWN_ENDPOINT };
+                                  ZIGBEE_CLIP_ENDPOINT, ZIGBEE_SHUFFLE_ENDPOINT, ZIGBEE_COUNTDOWN_ENDPOINT,
+                                  ZIGBEE_COUNTDOWN_FROM_ENDPOINT, ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT };
     for (int i = 0; i < sizeof(endpoints); i++) {
         esp_zb_identify_notify_handler_register(endpoints[i], identify_notify);
     }
@@ -657,6 +687,11 @@ void zigbee_register_identify_callback(zigbee_identify_callback_t callback)
 void zigbee_register_countdown_callback(zigbee_countdown_callback_t callback)
 {
     s_countdown_callback = callback;
+}
+
+void zigbee_register_countdown_hour_callback(zigbee_countdown_hour_callback_t callback)
+{
+    s_countdown_hour_callback = callback;
 }
 
 void zigbee_register_time_callback(zigbee_time_callback_t callback)
@@ -782,4 +817,15 @@ void zigbee_set_countdown_switch(bool on)
         return;
     }
     set_on_off_attr(ZIGBEE_COUNTDOWN_ENDPOINT, on);
+}
+
+void zigbee_set_countdown_hours(int from, int until)
+{
+    if (!atomic_load(&s_registered)) {
+        s_countdown_from_initial = from;   // endpoints not created yet: start with these values
+        s_countdown_until_initial = until;
+        return;
+    }
+    set_present_value(ZIGBEE_COUNTDOWN_FROM_ENDPOINT, from);
+    set_present_value(ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT, until);
 }
