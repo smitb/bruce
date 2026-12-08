@@ -57,8 +57,9 @@ extern "C" {
 /**
  * @brief Zigbee endpoint for clip selection (Analog Output)
  *
- * Writing N (1..clip count) plays clip N. The device reports the number of
- * the clip that is playing, and 0 when idle.
+ * Writing N (1..clip count) plays clip N; writing 0 stops playback. The
+ * device reports the number of the clip that is playing, and 0 when idle.
+ * Its max present value follows the clip count (zigbee_set_clip_count).
  */
 #define ZIGBEE_CLIP_ENDPOINT 15
 
@@ -98,7 +99,7 @@ typedef void (*zigbee_mute_callback_t)(bool on);
 /** Callback for a written volume, 0-100 (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_volume_callback_t)(int percent);
 
-/** Callback for a written clip number, 1-based (runs in the Zigbee task; only post an event). */
+/** Callback for a written clip number, 1-based, 0 = stop (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_clip_callback_t)(int number);
 
 /** Callback for the shuffle switch, @p on = random (runs in the Zigbee task; only post an event). */
@@ -269,6 +270,11 @@ void zigbee_set_volume(int percent);
  * @brief Report the clip that is playing, 1-based, or 0 when idle (endpoint 15, any task).
  */
 void zigbee_set_clip(int number);
+
+/**
+ * @brief Set the highest clip number endpoint 15 advertises (its max present value) to the clip count (any task).
+ */
+void zigbee_set_clip_count(int count);
 
 /**
  * @brief Set the shuffle switch (ON = random, endpoint 16); same rules as zigbee_set_led_switch().

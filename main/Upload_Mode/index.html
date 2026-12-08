@@ -122,13 +122,14 @@ async function api(path, opts) {
 async function refresh() {
   info = await api('/api/info');
   library = (await api('/api/library')).clips;
-  const active = new Set(info.flash.clips.map(c => c.name));
+  // Position in flash = the clip number for Zigbee (endpoint 15)
+  const active = new Map(info.flash.clips.map((c, i) => [c.name, i + 1]));
   $('fwver').textContent = `${info.firmware} (${info.slot})`;
   $('status').textContent = `${info.flash.clips.length} clip(s) on the ornament · ` +
       `SD card ${info.sd.mounted ? mb(info.sd.free) + ' free' : 'not found'} · ${info.wifi}`;
   const rows = library.map(c => `<tr>
       <td><input type="checkbox" data-name="${esc(c.name)}" ${active.has(c.name) ? 'checked' : ''} ${c.valid ? '' : 'disabled'}></td>
-      <td>${esc(c.name)}${active.has(c.name) ? '<span class="tag">on ornament</span>' : ''}${c.valid ? '' : ' <span class="hint">(damaged)</span>'}</td>
+      <td>${esc(c.name)}${active.has(c.name) ? `<span class="tag" title="Clip number for Zigbee">on ornament · #${active.get(c.name)}</span>` : ''}${c.valid ? '' : ' <span class="hint">(damaged)</span>'}</td>
       <td class="num">${c.duration.toFixed(1)} s</td>
       <td class="num">${kb(c.size)}</td>
       <td class="num"><button class="link" data-del="${esc(c.name)}">Delete</button></td></tr>`);

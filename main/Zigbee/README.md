@@ -8,7 +8,7 @@ A third endpoint, also an On/Off Output, is the **LED switch**. It turns the RGB
 
 A fourth endpoint, also an On/Off Output, is the **mute switch**: **ON** mutes the audio, **OFF** unmutes it. Saved in the same way (`bruce/mute`). Muted clips still play, silently, with the same length.
 
-Endpoints 14 and 15 are Analog Outputs (number entities). **14 is the volume**, 0-100 %, saved as `bruce/vol`. **15 is the clip number**: writing N (1 up to the number of clips) plays clip N, also mid-clip (the current one stops) and also when the play switch is OFF (it turns ON). While a clip plays it holds that clip's number, and 0 when idle. Endpoint 16 is an On/Off Output, the **shuffle switch**: ON plays clips in random order, OFF in order (`bruce/mode`).
+Endpoints 14 and 15 are Analog Outputs (number entities). **14 is the volume**, 0-100 %, saved as `bruce/vol`. **15 is the clip number**: writing N (1 up to the number of clips; the upload page shows each clip's number as "on ornament · #N") plays clip N, also mid-clip (the current one stops) and also when the play switch is OFF (it turns ON). Writing 0 stops playback. While a clip plays it holds that clip's number, and 0 when idle. Its max present value is the number of clips in flash (`zigbee_set_clip_count()`). Endpoint 16 is an On/Off Output, the **shuffle switch**: ON plays clips in random order, OFF in order (`bruce/mode`).
 
 Endpoint 17, also an On/Off Output, is the **countdown switch**: **ON** shows the Christmas countdown on the screen while idle (`bruce/idle`, see `main/Idle_Screen/`).
 
@@ -64,6 +64,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 | ON / OFF (endpoint 13) | Mute / unmute, saved; takes effect within ¼ s, also mid-clip. The volume setting is kept |
 | Write present value (endpoint 14) | Volume 0-100 %, saved; takes effect within ¼ s, also mid-clip. Console `0`-`9`/`f` changes are reported back |
 | Write present value N (endpoint 15) | Play clip N (stops the current clip first) and report ON; a number without a clip gives 3 red blinks. In sequential mode the next ON continues after N |
+| Write present value 0 (endpoint 15) | Stop playback (like OFF on endpoint 10) |
 | ON / OFF (endpoint 16) | Random / sequential order, saved. Console `m` changes are reported back |
 | ON / OFF (endpoint 17) | Christmas countdown on the idle screen on / off, saved (after the clip, if one plays) |
 
