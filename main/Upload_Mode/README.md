@@ -38,7 +38,7 @@ The page (`index.html`, embedded in the firmware with `EMBED_TXTFILES`) and `too
 | Method + path | Body / result |
 |---------------|---------------|
 | `GET /` | the web page |
-| `GET /api/info` | Wi-Fi description, firmware version, running app slot (`ota_0`/`ota_1`), flash capacity/used/clips, SD mounted/capacity/free |
+| `GET /api/info` | Wi-Fi description, firmware version, running app slot (`ota_0`/`ota_1`), flash capacity/used/clips (in store order, so position + 1 is the Zigbee clip number; the page shows it as "on ornament · #N"), SD mounted/capacity/free |
 | `GET /api/library` | `{"clips": [{name, size, duration, fps, valid}, ...]}` |
 | `PUT /api/library/<name>[.clip]` | raw `.clip` bytes; `400` bad name, `409` busy activating, `413` larger than flash, `422` not a valid clip, `503` no SD card, `507` SD full |
 | `DELETE /api/library/<name>` | `404` if it doesn't exist |

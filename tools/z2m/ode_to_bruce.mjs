@@ -7,7 +7,7 @@
 //   state_led      (endpoint 12)  RGB colour cycle during playback on/off (saved)
 //   state_mute     (endpoint 13)  ON mutes the audio (saved)
 //   volume         (endpoint 14)  0-100 % (saved)
-//   clip           (endpoint 15)  set N to play clip N; shows the playing clip, 0 when idle
+//   clip           (endpoint 15)  set N to play clip N (# on the upload page), 0 stops; shows the playing clip, 0 when idle
 //   state_shuffle  (endpoint 16)  ON = random order, OFF = in order (saved)
 //   state_countdown (endpoint 17)  Christmas countdown on the idle screen on/off (saved)
 //
@@ -28,8 +28,11 @@ function analogNumbers() {
         exposes: [
             e.numeric('volume', ea.ALL).withValueMin(0).withValueMax(100).withUnit('%')
                 .withDescription('Audio volume (saved on the ornament)'),
-            e.numeric('clip', ea.ALL).withValueMin(0).withValueMax(63)
-                .withDescription('Set N to play clip N; shows the clip that is playing, 0 when idle'),
+            // No max: the clip count varies, and without one the frontend shows a
+            // number field instead of a slider (dragging would start clips).
+            e.numeric('clip', ea.ALL).withValueMin(0).withLabel('Play clip number')
+                .withDescription('Write N to play clip N (numbered as on the upload page), 0 stops. ' +
+                    'Shows the clip that is playing, 0 when idle'),
         ],
         fromZigbee: [{
             cluster: 'genAnalogOutput',

@@ -40,6 +40,7 @@ static zigbee_volume_callback_t s_volume_callback = NULL;
 static zigbee_clip_callback_t s_clip_callback = NULL;
 static zigbee_shuffle_callback_t s_shuffle_callback = NULL;
 static float s_volume_initial = 100;  // volume at startup (set before zigbee_start)
+static float s_clip_max_initial = ZIGBEE_CLIP_MAX;  // clip count at startup (set before zigbee_start)
 static bool s_shuffle_initial = true; // shuffle switch state at startup (set before zigbee_start)
 static zigbee_countdown_callback_t s_countdown_callback = NULL;
 static zigbee_time_callback_t s_time_callback = NULL;
@@ -243,8 +244,9 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
                 s_volume_callback(n);
             }
         } else {
-            ESP_LOGI(TAG, "Clip %d requested", n);
-            if (n > 0 && s_clip_callback != NULL) {
+            n = n < 0 ? 0 : n;
+            ESP_LOGI(TAG, "Clip %d requested%s", n, n ? "" : " (stop)");
+            if (s_clip_callback != NULL) {
                 s_clip_callback(n);
             }
         }
@@ -502,7 +504,7 @@ static void zigbee_task(void *pvParameters)
     esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(s_volume_initial, 0, 100, volume_desc),
                           volume_config);
 
-    // Endpoint 15: clip number (write N to play clip N; 0 = idle)
+    // Endpoint 15: clip number (write N to play clip N, 0 stops; 0 = idle)
     static char clip_desc[] = {4, 'C', 'l', 'i', 'p'};
     esp_zb_endpoint_config_t clip_config = {
         .endpoint = ZIGBEE_CLIP_ENDPOINT,
@@ -510,7 +512,7 @@ static void zigbee_task(void *pvParameters)
         .app_device_id = ESP_ZB_HA_CUSTOM_ATTR_DEVICE_ID,
         .app_device_version = 0,
     };
-    esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(0, 0, ZIGBEE_CLIP_MAX, clip_desc), clip_config);
+    esp_zb_ep_list_add_ep(ep_list, create_analog_output_clusters(0, 0, s_clip_max_initial, clip_desc), clip_config);
 
     // Endpoint 16: shuffle switch (ON = random), starts in the saved state
     esp_zb_endpoint_config_t shuffle_config = {
@@ -533,6 +535,8 @@ static void zigbee_task(void *pvParameters)
     // Register the device
     esp_zb_device_register(ep_list);
     atomic_store(&s_registered, true);
+    // The clip count may have arrived while the endpoints were being created
+    zigbee_set_clip_count((int)s_clip_max_initial);
 
     // Register the action handler callback
     esp_zb_core_action_handler_register(zb_action_handler);
@@ -749,6 +753,16 @@ void zigbee_set_clip(int number)
 {
     if (atomic_load(&s_registered)) {
         set_present_value(ZIGBEE_CLIP_ENDPOINT, number);
+    }
+}
+
+void zigbee_set_clip_count(int count)
+{
+    float max = count < 0 ? 0 : count > ZIGBEE_CLIP_MAX ? ZIGBEE_CLIP_MAX : count;
+    s_clip_max_initial = max;   // used when the endpoint is created
+    if (atomic_load(&s_registered) && set_attr(ZIGBEE_CLIP_ENDPOINT, ESP_ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT,
+                 ESP_ZB_ZCL_ATTR_ANALOG_OUTPUT_MAX_PRESENT_VALUE_ID, &max)) {
+        ESP_LOGI(TAG, "Clip number max set to %.0f", max);
     }
 }
 

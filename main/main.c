@@ -34,7 +34,7 @@ static const char *TAG = "MAIN";
 
 typedef enum {
     EVT_PLAY,       // Zigbee ON or console 'p'
-    EVT_STOP,       // Zigbee OFF or console 's'
+    EVT_STOP,       // Zigbee OFF, clip number 0 or console 's'
     EVT_BLINK_JOINED,
     EVT_BLINK_REJOINED,
     EVT_UPLOAD_MODE,    // Zigbee upload mode switch ON
@@ -625,6 +625,10 @@ static void on_zigbee_volume(int percent)
 
 static void on_zigbee_clip(int number)
 {
+    if (number <= 0) {
+        post_event(EVT_STOP);   // writing 0 stops the clip that plays
+        return;
+    }
     post_event_arg(EVT_PLAY_CLIP, number - 1);
 }
 
@@ -816,6 +820,7 @@ void app_main(void)
     audio_player_set_mute(s_muted);
     audio_player_set_volume(s_volume);
     media_store_init();
+    zigbee_set_clip_count(media_store_count());
     // Nothing to play: go and get clips, unless we just came from upload mode
     // (then stay here, so Zigbee keeps working and we don't loop).
     if (!upload_mode_just_left() && media_store_count() == 0) {
