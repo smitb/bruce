@@ -62,6 +62,8 @@ Also needed:
 
 The power lead feeds the board and the amp in parallel through the Wagos, so the amp's current doesn't go through the board.
 
+<img src="docs/images/wiring.jpg" alt="Wired up: ESP32-C6 board, MAX98357A amp with the speaker in its screw terminal, and the power lead joined to the board and amp in two Wago blocks" height="400">
+
 ### Enclosure
 
 Printable STLs are in [`ornament/`](ornament/) (source: the [Onshape model](https://cad.onshape.com/documents/d975b05fcb914f2ddbb4c85d/w/9805346ad56bb09853e6f7c1/e/cb73d2023f97a90c55c3d3b9)):
