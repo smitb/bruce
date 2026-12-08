@@ -57,6 +57,8 @@ typedef enum {
     EVT_COUNTDOWN_OFF,
     EVT_COUNTDOWN_TOGGLE,   // console 'c'
     EVT_TIME_SYNCED,    // clock set from the coordinator: idle screen can show
+    EVT_COUNTDOWN_FROM,     // arg = hour 0-23 (Zigbee endpoint 18)
+    EVT_COUNTDOWN_UNTIL,    // arg = hour 0-24 (Zigbee endpoint 19)
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
     EVT_LIB_EXPORT,
@@ -94,11 +96,13 @@ static void post_event_arg(app_event_t evt, int arg)
 static bool s_identify = false;     // Zigbee Identify running: blink white when idle
 static bool s_countdown = true;     // Christmas countdown on the idle screen
 
-// Idle screen: shown from IDLE_SCREEN_FROM_H to IDLE_SCREEN_UNTIL_H local time,
-// re-checked every minute (new day, night).
-#define IDLE_SCREEN_FROM_H  7
+// Idle screen: shown from hour s_idle_from until hour s_idle_until local time
+// (Zigbee endpoints 18/19, saved), re-checked every minute (new day, night).
+#define IDLE_SCREEN_FROM_H  7    // defaults
 #define IDLE_SCREEN_UNTIL_H 23
 #define IDLE_CHECK_MS       (60 * 1000)
+static uint8_t s_idle_from = IDLE_SCREEN_FROM_H;    // 0-23
+static uint8_t s_idle_until = IDLE_SCREEN_UNTIL_H;  // 0-24
 static int s_screen_day = -1;       // day the idle screen shows, -1 = screen off
 
 static void post_event(app_event_t evt)
@@ -137,6 +141,7 @@ static void load_selection(void)
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
         uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100, idle = 1;
+        uint8_t idle_from = IDLE_SCREEN_FROM_H, idle_until = IDLE_SCREEN_UNTIL_H;
         uint16_t next = 0;
         nvs_get_u8(h, "mode", &mode);
         nvs_get_u16(h, "next", &next);
@@ -144,7 +149,11 @@ static void load_selection(void)
         nvs_get_u8(h, "mute", &mute);
         nvs_get_u8(h, "vol", &vol);
         nvs_get_u8(h, "idle", &idle);
+        nvs_get_u8(h, "idle_from", &idle_from);
+        nvs_get_u8(h, "idle_until", &idle_until);
         nvs_close(h);
+        s_idle_from = idle_from > 23 ? IDLE_SCREEN_FROM_H : idle_from;
+        s_idle_until = idle_until > 24 ? IDLE_SCREEN_UNTIL_H : idle_until;
         s_volume = vol > 100 ? 100 : vol;
         s_countdown = idle != 0;
         s_play_mode = mode == PLAY_SEQUENTIAL ? PLAY_SEQUENTIAL : PLAY_RANDOM;
@@ -164,6 +173,8 @@ static void save_selection(void)
         nvs_set_u8(h, "mute", s_muted);
         nvs_set_u8(h, "vol", s_volume);
         nvs_set_u8(h, "idle", s_countdown);
+        nvs_set_u8(h, "idle_from", s_idle_from);
+        nvs_set_u8(h, "idle_until", s_idle_until);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -242,6 +253,21 @@ static void idle_screen_off(void)
     }
 }
 
+/**
+ * True if @p hour is inside the countdown hours: from <= hour < until, past
+ * midnight when from > until, all day when they are equal.
+ */
+static bool idle_screen_hour(int hour)
+{
+    if (s_idle_from == s_idle_until) {
+        return true;
+    }
+    if (s_idle_from < s_idle_until) {
+        return hour >= s_idle_from && hour < s_idle_until;
+    }
+    return hour >= s_idle_from || hour < s_idle_until;
+}
+
 /** Show, redraw (new day) or hide the idle countdown as needed (playback task only). */
 static void update_idle_screen(void)
 {
@@ -250,7 +276,7 @@ static void update_idle_screen(void)
     bool want = s_countdown && zigbee_get_local_time(&now);
     if (want) {
         gmtime_r(&now, &t);   // already local time
-        want = t.tm_hour >= IDLE_SCREEN_FROM_H && t.tm_hour < IDLE_SCREEN_UNTIL_H;
+        want = idle_screen_hour(t.tm_hour);
     }
     if (!want) {
         idle_screen_off();
@@ -274,6 +300,20 @@ static void countdown_event(app_event_t evt)
         save_selection();
     }
     ESP_LOGI(TAG, "Countdown on the idle screen %s", on ? "on" : "off");
+}
+
+/** Countdown hour events (playback task only): save; the next update shows or hides the screen. */
+static void countdown_hour_event(app_event_t evt, int hour)
+{
+    if (evt == EVT_COUNTDOWN_UNTIL) {
+        s_idle_until = hour < 0 ? 0 : hour > 24 ? 24 : hour;
+    } else {
+        s_idle_from = hour < 0 ? 0 : hour > 23 ? 23 : hour;
+    }
+    save_selection();
+    zigbee_set_countdown_hours(s_idle_from, s_idle_until);   // report the clamped values
+    ESP_LOGI(TAG, "Countdown hours %02u:00-%02u:00%s", s_idle_from, s_idle_until,
+             s_idle_from == s_idle_until ? " (all day)" : "");
 }
 
 /** Pick the clip for the next ON (random without immediate repeat, or in order). */
@@ -590,6 +630,10 @@ static void playback_task(void *arg)
         case EVT_COUNTDOWN_TOGGLE:
             countdown_event(evt);
             break;
+        case EVT_COUNTDOWN_FROM:
+        case EVT_COUNTDOWN_UNTIL:
+            countdown_hour_event(evt, msg.arg);
+            break;
         case EVT_TIME_SYNCED:
             break;   // the update below shows the countdown
         }
@@ -640,6 +684,11 @@ static void on_zigbee_shuffle(bool on)
 static void on_zigbee_countdown(bool on)
 {
     post_event(on ? EVT_COUNTDOWN_ON : EVT_COUNTDOWN_OFF);
+}
+
+static void on_zigbee_countdown_hour(bool until, int hour)
+{
+    post_event_arg(until ? EVT_COUNTDOWN_UNTIL : EVT_COUNTDOWN_FROM, hour);
 }
 
 static void on_zigbee_time(void)
@@ -793,6 +842,7 @@ void app_main(void)
     zigbee_set_volume(s_volume);
     zigbee_set_shuffle_switch(s_play_mode == PLAY_RANDOM);
     zigbee_set_countdown_switch(s_countdown);
+    zigbee_set_countdown_hours(s_idle_from, s_idle_until);
 
     // Callbacks first, so no Zigbee event is missed during the rest of startup.
     zigbee_register_on_off_callback(on_zigbee_on_off);
@@ -804,6 +854,7 @@ void app_main(void)
     zigbee_register_shuffle_callback(on_zigbee_shuffle);
     zigbee_register_identify_callback(on_zigbee_identify);
     zigbee_register_countdown_callback(on_zigbee_countdown);
+    zigbee_register_countdown_hour_callback(on_zigbee_countdown_hour);
     zigbee_register_time_callback(on_zigbee_time);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
