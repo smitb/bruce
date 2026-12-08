@@ -241,6 +241,9 @@ static void start_wifi(void)
     if (sta.sta.ssid[0]) {
         ui_status(ST_IDLE, "Joining %.26s...", (char *)sta.sta.ssid);
         esp_wifi_start();
+        // No modem sleep: a sleeping station misses multicast, so bruce.local
+        // (mDNS) went unanswered on the home network. Upload mode is short.
+        esp_wifi_set_ps(WIFI_PS_NONE);
         EventBits_t bits = xEventGroupWaitBits(s_wifi_events, BIT_GOT_IP | BIT_FAIL, pdFALSE, pdFALSE,
                                                pdMS_TO_TICKS(STA_TIMEOUT_MS));
         if (bits & BIT_GOT_IP) {
