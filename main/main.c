@@ -59,6 +59,9 @@ typedef enum {
     EVT_TIME_SYNCED,    // clock set from the coordinator: idle screen can show
     EVT_COUNTDOWN_FROM,     // arg = hour 0-23 (Zigbee endpoint 18)
     EVT_COUNTDOWN_UNTIL,    // arg = hour 0-24 (Zigbee endpoint 19)
+    EVT_ROTATE_ON,      // Zigbee rotate switch: picture upside down or not
+    EVT_ROTATE_OFF,
+    EVT_ROTATE_TOGGLE,  // console 'o'
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
     EVT_LIB_EXPORT,
@@ -95,6 +98,7 @@ static void post_event_arg(app_event_t evt, int arg)
 }
 static bool s_identify = false;     // Zigbee Identify running: blink white when idle
 static bool s_countdown = true;     // Christmas countdown on the idle screen
+static bool s_rotated = false;      // picture turned 180 degrees (ornament hung the other way round)
 
 // Idle screen: shown from hour s_idle_from until hour s_idle_until local time
 // (Zigbee endpoints 18/19, saved), re-checked every minute (new day, night).
@@ -140,7 +144,7 @@ static void load_selection(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100, idle = 1;
+        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100, idle = 1, rot = 0;
         uint8_t idle_from = IDLE_SCREEN_FROM_H, idle_until = IDLE_SCREEN_UNTIL_H;
         uint16_t next = 0;
         nvs_get_u8(h, "mode", &mode);
@@ -151,7 +155,9 @@ static void load_selection(void)
         nvs_get_u8(h, "idle", &idle);
         nvs_get_u8(h, "idle_from", &idle_from);
         nvs_get_u8(h, "idle_until", &idle_until);
+        nvs_get_u8(h, "rot", &rot);
         nvs_close(h);
+        s_rotated = rot != 0;
         s_idle_from = idle_from > 23 ? IDLE_SCREEN_FROM_H : idle_from;
         s_idle_until = idle_until > 24 ? IDLE_SCREEN_UNTIL_H : idle_until;
         s_volume = vol > 100 ? 100 : vol;
@@ -175,6 +181,7 @@ static void save_selection(void)
         nvs_set_u8(h, "idle", s_countdown);
         nvs_set_u8(h, "idle_from", s_idle_from);
         nvs_set_u8(h, "idle_until", s_idle_until);
+        nvs_set_u8(h, "rot", s_rotated);
         nvs_commit(h);
         nvs_close(h);
     }
@@ -302,6 +309,28 @@ static void countdown_event(app_event_t evt)
     ESP_LOGI(TAG, "Countdown on the idle screen %s", on ? "on" : "off");
 }
 
+/**
+ * Rotate switch events (playback task only), like led_event(). @p apply is
+ * false while a clip plays: the panel is turned after the clip, so MADCTL never
+ * goes out while the MJPEG task draws.
+ */
+static void rotate_event(app_event_t evt, bool apply)
+{
+    bool on = evt == EVT_ROTATE_TOGGLE ? !s_rotated : evt == EVT_ROTATE_ON;
+    if (evt == EVT_ROTATE_TOGGLE) {
+        zigbee_set_rotate_switch(on);
+    }
+    if (on != s_rotated) {
+        s_rotated = on;
+        save_selection();
+    }
+    if (apply) {
+        idle_screen_off();   // the update after the event draws it again, turned
+        LCD_Set_Rotated(s_rotated);
+    }
+    ESP_LOGI(TAG, "Picture %s%s", on ? "upside down" : "upright", apply ? "" : " (after the clip)");
+}
+
 /** Countdown hour events (playback task only): save; the next update shows or hides the screen. */
 static void countdown_hour_event(app_event_t evt, int hour)
 {
@@ -418,6 +447,9 @@ static bool play_clip(const media_clip_t *clip)
             if (evt == EVT_COUNTDOWN_ON || evt == EVT_COUNTDOWN_OFF || evt == EVT_COUNTDOWN_TOGGLE) {
                 countdown_event(evt);   // takes effect after the clip
             }
+            if (evt == EVT_ROTATE_ON || evt == EVT_ROTATE_OFF || evt == EVT_ROTATE_TOGGLE) {
+                rotate_event(evt, false);
+            }
             // Other requests (LED blinks, console L/E/A) are dropped while playing.
         }
         if (s_led_enabled && clip->colors) {
@@ -531,6 +563,7 @@ static void run_playback(int index)
         zigbee_set_clip(s_last_clip + 1);
         s_requested_clip = -1;
         play_clip(clip);
+        LCD_Set_Rotated(s_rotated);   // a rotate switch during the clip takes effect now
         if (s_requested_clip < 0) {
             break;
         }
@@ -634,6 +667,11 @@ static void playback_task(void *arg)
         case EVT_COUNTDOWN_UNTIL:
             countdown_hour_event(evt, msg.arg);
             break;
+        case EVT_ROTATE_ON:
+        case EVT_ROTATE_OFF:
+        case EVT_ROTATE_TOGGLE:
+            rotate_event(evt, true);
+            break;
         case EVT_TIME_SYNCED:
             break;   // the update below shows the countdown
         }
@@ -691,6 +729,11 @@ static void on_zigbee_countdown_hour(bool until, int hour)
     post_event_arg(until ? EVT_COUNTDOWN_UNTIL : EVT_COUNTDOWN_FROM, hour);
 }
 
+static void on_zigbee_rotate(bool on)
+{
+    post_event(on ? EVT_ROTATE_ON : EVT_ROTATE_OFF);
+}
+
 static void on_zigbee_time(void)
 {
     post_event(EVT_TIME_SYNCED);
@@ -721,6 +764,7 @@ static void on_zigbee_status(zigbee_status_t status)
  *   p = play, s = stop, m = toggle random/sequential,
  *   0-9 = volume 0-90 %, f = volume 100 %, r = LED during playback on/off,
  *   q = mute on/off, c = Christmas countdown on the idle screen on/off,
+ *   o = picture upside down on/off,
  *   L = list SD library, E = export flash clips to SD, A = activate whole SD library,
  *   U = restart into upload mode, N = leave upload mode
  */
@@ -733,7 +777,7 @@ static void console_task(void *arg)
         return;
     }
     ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, r = LED, q = mute, c = countdown, "
-                  "U/N = upload mode on/off, L/E/A = SD library list/export/activate");
+                  "o = rotate, U/N = upload mode on/off, L/E/A = SD library list/export/activate");
     uint8_t c;
     while (1) {
         if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) {
@@ -758,6 +802,8 @@ static void console_task(void *arg)
             post_event(EVT_MUTE_TOGGLE);
         } else if (c == 'c') {
             post_event(EVT_COUNTDOWN_TOGGLE);
+        } else if (c == 'o') {
+            post_event(EVT_ROTATE_TOGGLE);
         } else if (c == 'm') {
             post_event_arg(EVT_SHUFFLE, -1);
         } else if (c == 'f' || (c >= '0' && c <= '9')) {
@@ -829,20 +875,23 @@ void app_main(void)
     s_events = xQueueCreate(8, sizeof(app_msg_t));
     xTaskCreate(console_task, "console", 3072, NULL, 2, NULL);
 
+    load_selection();   // saved settings (the rotation also applies to the upload-mode screen)
+
     if (upload_mode_requested()) {
         LCD_Init();
+        LCD_Set_Rotated(s_rotated);
         media_store_init();
         upload_mode_run();   // does not return
     }
 
-    // Before Zigbee starts: the LED and mute switches start in the saved state.
-    load_selection();
+    // Before Zigbee starts: the switches start in the saved state.
     zigbee_set_led_switch(s_led_enabled);
     zigbee_set_mute_switch(s_muted);
     zigbee_set_volume(s_volume);
     zigbee_set_shuffle_switch(s_play_mode == PLAY_RANDOM);
     zigbee_set_countdown_switch(s_countdown);
     zigbee_set_countdown_hours(s_idle_from, s_idle_until);
+    zigbee_set_rotate_switch(s_rotated);
 
     // Callbacks first, so no Zigbee event is missed during the rest of startup.
     zigbee_register_on_off_callback(on_zigbee_on_off);
@@ -855,6 +904,7 @@ void app_main(void)
     zigbee_register_identify_callback(on_zigbee_identify);
     zigbee_register_countdown_callback(on_zigbee_countdown);
     zigbee_register_countdown_hour_callback(on_zigbee_countdown_hour);
+    zigbee_register_rotate_callback(on_zigbee_rotate);
     zigbee_register_time_callback(on_zigbee_time);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
@@ -866,6 +916,7 @@ void app_main(void)
     }
 
     LCD_Init();
+    LCD_Set_Rotated(s_rotated);
     mjpeg_player_init();
     audio_player_init();
     audio_player_set_mute(s_muted);

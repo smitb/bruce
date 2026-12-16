@@ -58,6 +58,17 @@ void LCD_Init(void)
     ESP_ERROR_CHECK(esp_lcd_panel_disp_sleep(panel_handle, true));
 }
 
+/*
+ * 180 degrees = mirrored in both axes. Normal is mirrored in X only, so rotated
+ * is mirrored in Y only. The 172 visible columns sit in the middle of the 240
+ * the controller has (34 on either side), so Offset_X stays the same. Only
+ * MADCTL changes: the picture turns at the next draw.
+ */
+void LCD_Set_Rotated(bool rotated)
+{
+    ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_handle, !rotated, rotated));
+}
+
 // Backlight: PWM on the backlight pin via LEDC.
 static ledc_channel_config_t ledc_channel;
 

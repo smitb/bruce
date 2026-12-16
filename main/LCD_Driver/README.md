@@ -13,6 +13,7 @@ The 1.47" ST7789T IPS panel (172x320) and its backlight on the Waveshare ESP32-C
 
 ```c
 LCD_Init();             // SPI2 bus + panel + backlight; panel left asleep, backlight off. Call before the SD card.
+LCD_Set_Rotated(on);    // picture upside down (180°) or upright; takes effect at the next draw
 BK_Light(0..100);       // backlight brightness (LEDC PWM, 5 kHz)
 panel_handle;           // esp_lcd panel, used with esp_lcd_panel_draw_bitmap() / _disp_sleep()
 lcd_io_handle;          // panel IO; the MJPEG player registers on_color_trans_done on it
@@ -31,7 +32,7 @@ RGB565(r, g, b);        // colour macro
 - **Bus**: SPI2 at 40 MHz, SCLK GPIO7, MOSI GPIO6, CS GPIO14, DC GPIO15, RST GPIO21, backlight GPIO22. The pins go through the GPIO matrix, so 40 MHz is the limit. A full frame (110 KB) takes about 22 ms.
 - **Shared bus**: `LCD_Init()` also configures MISO (GPIO5), which only the SD card uses. It must run before `sd_mount()`.
 - **Offset**: the controller is 240 pixels wide with 172 visible, so every draw uses `Offset_X` = 34.
-- **Orientation**: the panel is mirrored in X in `LCD_Init()` (`esp_lcd_panel_mirror`) and has inversion on (`INVON`), which this IPS panel needs for correct colours.
+- **Orientation**: the panel is mirrored in X in `LCD_Init()` (`esp_lcd_panel_mirror`). `LCD_Set_Rotated(true)` turns the picture 180° by mirroring in Y only instead (MADCTL); the 172 visible columns are centred in the 240 (34 on each side), so `Offset_X` stays the same. Only change it when nothing draws (`main.c` does it from the playback task, between clips). The panel has inversion on (`INVON`), which this IPS panel needs for correct colours.
 - **Pixel format**: RGB565, and RAMCTRL (`0xB0`) is set to little-endian so the JPEG decoder's output can be sent without swapping bytes. Colour order is BGR.
 - **Power**: after init the panel sleeps (`SLPIN`) with the backlight off. The MJPEG player wakes it for each clip and puts it back to sleep afterwards; `lcd_canvas_init()` wakes it for upload mode and for the idle screen.
 
