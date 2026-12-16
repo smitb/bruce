@@ -53,3 +53,4 @@ void BK_Init(void);                             // Set up the backlight PWM (cal
 void BK_Light(uint8_t Light);                   // Backlight brightness, 0..100
 
 void LCD_Init(void);                            // Init SPI2, the panel and the backlight; call before SD_Init
+void LCD_Set_Rotated(bool rotated);             // Picture upside down (180 degrees); not while something draws

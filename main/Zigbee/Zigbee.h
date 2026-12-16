@@ -91,6 +91,14 @@ extern "C" {
 #define ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT 19
 
 /**
+ * @brief Zigbee endpoint for the rotate switch (HA On/Off Output)
+ *
+ * ON turns the picture upside down (180 degrees), for an ornament hung the
+ * other way round (saved by main.c).
+ */
+#define ZIGBEE_ROTATE_ENDPOINT 20
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
@@ -123,6 +131,9 @@ typedef void (*zigbee_countdown_callback_t)(bool on);
 
 /** Callback for a written countdown hour: @p until false = from (0-23), true = until (0-24) (Zigbee task; only post an event). */
 typedef void (*zigbee_countdown_hour_callback_t)(bool until, int hour);
+
+/** Callback for the rotate switch (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_rotate_callback_t)(bool on);
 
 /** Callback after the clock was set from the coordinator (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_time_callback_t)(void);
@@ -226,6 +237,9 @@ void zigbee_register_countdown_callback(zigbee_countdown_callback_t callback);
 /** @brief Register a callback for the countdown hours (endpoints 18 and 19) */
 void zigbee_register_countdown_hour_callback(zigbee_countdown_hour_callback_t callback);
 
+/** @brief Register a callback for the rotate switch (endpoint 20) */
+void zigbee_register_rotate_callback(zigbee_rotate_callback_t callback);
+
 /** @brief Register a callback for time sync from the coordinator */
 void zigbee_register_time_callback(zigbee_time_callback_t callback);
 
@@ -306,6 +320,11 @@ void zigbee_set_countdown_switch(bool on);
  * @brief Set the countdown hours (endpoints 18 and 19); before zigbee_start() they become the initial values.
  */
 void zigbee_set_countdown_hours(int from, int until);
+
+/**
+ * @brief Set the rotate switch (endpoint 20); same rules as zigbee_set_led_switch().
+ */
+void zigbee_set_rotate_switch(bool on);
 
 #ifdef __cplusplus
 }
