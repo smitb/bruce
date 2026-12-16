@@ -71,36 +71,72 @@ static void triangle(int cx, int top, int h, int half, uint16_t color)
     }
 }
 
-static void draw_tree(void)
+/** Present (box with a ribbon) standing on the snow, left edge x. */
+static void present(int x, int w, int h, uint16_t box, uint16_t ribbon)
+{
+    int top = GROUND_Y - h;
+    lcd_fill_rect(x, top, w, h, box);
+    lcd_fill_rect(x + w / 2 - 2, top, 4, h, ribbon);
+    lcd_fill_rect(x, top + h / 2 - 2, w, 4, ribbon);
+    lcd_fill_rect(x + w / 2 - 7, top - 4, 5, 4, ribbon);   // bow
+    lcd_fill_rect(x + w / 2 + 2, top - 4, 5, 4, ribbon);
+}
+
+/**
+ * The tree. @p frame < 0: still. Otherwise (Christmas Day) the frame of the
+ * animation: the lights change colour and the star twinkles.
+ */
+static void draw_tree(int frame)
 {
     const int cx = 68;
     triangle(cx, 24, 40, 26, GREEN);
     triangle(cx, 46, 46, 38, GREEN);
     triangle(cx, 72, 56, 52, GREEN);
     lcd_fill_rect(cx - 8, 128, 17, GROUND_Y - 128, TRUNK);
-    // Star
-    lcd_fill_rect(cx - 2, 10, 5, 17, STAR);
-    lcd_fill_rect(cx - 8, 16, 17, 5, STAR);
-    // Baubles
-    static const struct { int8_t dx; uint8_t y; uint16_t color; } baubles[] = {
-        { -10, 50, RGB565(255, 60, 60) },  { 12, 60, RGB565(80, 160, 255) },
-        { -20, 82, RGB565(255, 210, 0) },  { 8, 92, RGB565(255, 60, 60) },
-        { 26, 112, RGB565(255, 210, 0) },  { -30, 116, RGB565(80, 160, 255) },
-        { -4, 118, RGB565(230, 120, 255) },
+    // Star: on Christmas Day it twinkles (small, big with rays, medium)
+    int arm = frame < 0 || frame == 2 ? 8 : frame == 1 ? 11 : 6;
+    lcd_fill_rect(cx - 2, 18 - arm, 5, 2 * arm + 1, STAR);
+    lcd_fill_rect(cx - arm, 16, 2 * arm + 1, 5, STAR);
+    if (frame == 1) {
+        for (int d = 4; d <= 7; d++) {   // diagonal rays
+            lcd_fill_rect(cx - d, 18 - d, 2, 2, STAR);
+            lcd_fill_rect(cx + d - 1, 18 - d, 2, 2, STAR);
+            lcd_fill_rect(cx - d, 18 + d - 1, 2, 2, STAR);
+            lcd_fill_rect(cx + d - 1, 18 + d - 1, 2, 2, STAR);
+        }
+        lcd_fill_rect(cx - 1, 17, 3, 3, SNOW);
+    }
+    // Baubles; on Christmas Day the colours move on one place every frame
+    static const uint16_t colors[] = {
+        RGB565(255, 60, 60), RGB565(80, 160, 255), RGB565(255, 210, 0), RGB565(230, 120, 255),
     };
+    static const struct { int8_t dx; uint8_t y; uint8_t color; } baubles[] = {
+        { -10, 50, 0 }, { 12, 60, 1 }, { -20, 82, 2 }, { 8, 92, 0 },
+        { 26, 112, 2 }, { -30, 116, 1 }, { -4, 118, 3 },
+    };
+    const int n_colors = sizeof(colors) / sizeof(colors[0]);
     for (int i = 0; i < sizeof(baubles) / sizeof(baubles[0]); i++) {
-        lcd_fill_rect(cx + baubles[i].dx - 2, baubles[i].y - 2, 5, 5, baubles[i].color);
+        uint16_t c = colors[(baubles[i].color + (frame < 0 ? 0 : frame)) % n_colors];
+        lcd_fill_rect(cx + baubles[i].dx - 2, baubles[i].y - 2, 5, 5, c);
+    }
+    if (frame >= 0) {
+        present(18, 22, 16, RGB565(200, 30, 40), STAR);
+        present(96, 26, 20, RGB565(40, 90, 200), SNOW);
+        present(124, 14, 11, RGB565(140, 60, 180), STAR);
     }
 }
 
-/** Snowflakes, scattered differently every day, around the text. */
-static void draw_snow(unsigned seed, const line_t *lines, int n)
+/**
+ * Snowflakes, scattered differently every day, around the text. @p fall moves
+ * them down that many pixels (wrapping at the ground), for the animation.
+ */
+static void draw_snow(unsigned seed, int fall, const line_t *lines, int n)
 {
     uint32_t r = seed * 2654435761u + 1;
     for (int i = 0; i < 70; i++) {
         r = r * 1664525u + 1013904223u;
         int x = (r >> 8) % CANVAS_W;
-        int y = (r >> 20) % GROUND_Y;
+        int y = ((r >> 20) + fall + (i & 1) * fall / 2) % GROUND_Y;   // near and far flakes
         int size = (r & 3) == 0 ? 3 : 2;
         if (!on_text(lines, n, x, y)) {
             lcd_fill_rect(x, y, size, size, SNOW);
@@ -108,23 +144,31 @@ static void draw_snow(unsigned seed, const line_t *lines, int n)
     }
 }
 
-esp_err_t idle_screen_show(const struct tm *local)
+esp_err_t idle_screen_show(const struct tm *local, int frame)
 {
     static const char *const wday[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
     static const char *const month[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-    esp_err_t ret = lcd_canvas_init();
+    // Not lcd_canvas_init(): that blanks the panel first, which would flicker
+    // between the frames of the animation
+    esp_err_t ret = lcd_canvas_alloc();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "No memory for the idle screen");
         return ret;
     }
-    BK_Light(IDLE_SCREEN_BACKLIGHT);
 
     int days = idle_screen_days_until_christmas(local);
+    if (days != 0) {
+        frame = -1;   // still picture
+    } else if (frame < 0) {
+        frame = 0;
+    }
+    frame %= IDLE_SCREEN_FRAMES;
     line_t lines[4];
     int n = 0;
     if (days == 0) {
-        lines[n++] = (line_t){ .y = 24, .scale = 3, .color = ACCENT, .s = "Merry" };
+        static const uint16_t merry[IDLE_SCREEN_FRAMES] = { ACCENT, RGB565(80, 220, 100), STAR };
+        lines[n++] = (line_t){ .y = 24, .scale = 3, .color = merry[frame], .s = "Merry" };
         lines[n++] = (line_t){ .y = 84, .scale = 2, .color = TEXT, .s = "Christmas!" };
     } else {
         lines[n] = (line_t){ .y = 8, .scale = 5, .color = ACCENT };
@@ -137,9 +181,9 @@ esp_err_t idle_screen_show(const struct tm *local)
     }
 
     lcd_canvas_fill(SKY);
-    draw_snow(local->tm_year * 400 + local->tm_yday, lines, n);
+    draw_snow(local->tm_year * 400 + local->tm_yday, frame < 0 ? 0 : frame * 6, lines, n);
     lcd_fill_rect(0, GROUND_Y, CANVAS_W, CANVAS_H - GROUND_Y, SNOW);
-    draw_tree();
+    draw_tree(frame);
 
     lines[n] = (line_t){ .y = GROUND_Y, .scale = 1, .color = GROUND_TEXT };
     snprintf(lines[n++].s, sizeof(lines[0].s), "%s %d %s %d", wday[local->tm_wday % 7], local->tm_mday,
@@ -150,7 +194,12 @@ esp_err_t idle_screen_show(const struct tm *local)
 
     lcd_canvas_show();
     lcd_canvas_deinit();
-    ESP_LOGI(TAG, "Countdown: %d day(s) until Christmas", days);
+    // Wake the panel after the picture is in it, so nothing else shows first
+    esp_lcd_panel_disp_sleep(panel_handle, false);
+    BK_Light(IDLE_SCREEN_BACKLIGHT);
+    if (frame <= 0) {   // not every animation frame
+        ESP_LOGI(TAG, "Countdown: %d day(s) until Christmas", days);
+    }
     return ESP_OK;
 }
 

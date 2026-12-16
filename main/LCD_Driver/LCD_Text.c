@@ -20,13 +20,22 @@ static inline void put(int x, int y, uint16_t c)
     }
 }
 
-esp_err_t lcd_canvas_init(void)
+esp_err_t lcd_canvas_alloc(void)
 {
     if (s_fb == NULL) {
         s_fb = heap_caps_malloc(PANEL_W * PANEL_H * 2, MALLOC_CAP_DMA);
         if (s_fb == NULL) {
             return ESP_ERR_NO_MEM;
         }
+    }
+    return ESP_OK;
+}
+
+esp_err_t lcd_canvas_init(void)
+{
+    esp_err_t ret = lcd_canvas_alloc();
+    if (ret != ESP_OK) {
+        return ret;
     }
     lcd_canvas_fill(0);
     lcd_canvas_show();
