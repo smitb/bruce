@@ -108,6 +108,7 @@ static bool s_rotated = false;      // picture turned 180 degrees (ornament hung
 static uint8_t s_idle_from = IDLE_SCREEN_FROM_H;    // 0-23
 static uint8_t s_idle_until = IDLE_SCREEN_UNTIL_H;  // 0-24
 static int s_screen_day = -1;       // day the idle screen shows, -1 = screen off
+static int s_screen_frame = -1;     // Christmas Day animation frame it shows, -1 = still picture
 
 static void post_event(app_event_t evt)
 {
@@ -290,9 +291,19 @@ static void update_idle_screen(void)
         return;
     }
     int day = t.tm_year * 400 + t.tm_yday;
-    if (day != s_screen_day && idle_screen_show(&t) == ESP_OK) {
-        s_screen_day = day;   // on failure (no memory) it tries again next minute
+    // On Christmas Day the screen animates: a new frame every IDLE_SCREEN_FRAME_MS
+    int frame = idle_screen_days_until_christmas(&t) == 0
+              ? (int)(esp_timer_get_time() / 1000 / IDLE_SCREEN_FRAME_MS % IDLE_SCREEN_FRAMES) : -1;
+    if ((day != s_screen_day || frame != s_screen_frame) && idle_screen_show(&t, frame) == ESP_OK) {
+        s_screen_day = day;   // on failure (no memory) it tries again at the next check
+        s_screen_frame = frame;
     }
+}
+
+/** True while the idle screen shows the Christmas Day animation. */
+static bool idle_screen_animating(void)
+{
+    return s_screen_day >= 0 && s_screen_frame >= 0;
 }
 
 /** Countdown switch events (playback task only), like led_event(). */
@@ -582,9 +593,10 @@ static void playback_task(void *arg)
     app_msg_t msg;
     bool identify_lit = false;
     while (1) {
-        // Wake while idle to blink for Identify, and every minute while the
-        // countdown is on (new day, night)
+        // Wake while idle to blink for Identify, every frame of the Christmas
+        // Day animation, and every minute while the countdown is on (new day, night)
         TickType_t wait = s_identify ? pdMS_TO_TICKS(IDENTIFY_BLINK_MS)
+                        : idle_screen_animating() ? pdMS_TO_TICKS(IDLE_SCREEN_FRAME_MS)
                         : s_countdown ? pdMS_TO_TICKS(IDLE_CHECK_MS) : portMAX_DELAY;
         if (!xQueueReceive(s_events, &msg, wait)) {
             if (s_identify) {

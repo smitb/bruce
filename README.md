@@ -15,7 +15,7 @@ An ESP32-C6 in a Christmas ornament that plays famous Bruce Willis scenes (MJPEG
 - **Firmware updates over Wi-Fi** (OTA) from the same page, with automatic rollback if the new firmware doesn't start
 - **Playback from flash**: the active set is copied into a 4.69 MB flash partition and checked (CRC) at boot; a power cut while writing leaves "no clips", never a broken clip
 - **RGB LED** follows the colours of the video while playing ("ambilight", or a colour cycle for clips without a colour track; can be switched off over Zigbee); amp off when idle
-- **Christmas countdown** on the screen while idle ("19 days until Christmas", a tree in the snow), dimmed, 07:00-23:00 by default, with the time from the Zigbee coordinator; switch and hours settable over Zigbee
+- **Christmas countdown** on the screen while idle ("19 days until Christmas", a tree in the snow; a small animation on Christmas Day), dimmed, 07:00-23:00 by default, with the time from the Zigbee coordinator; switch and hours settable over Zigbee
 - **Upside down**: a Zigbee switch turns the picture 180° for an ornament that hangs the other way round
 
 ## Hardware
