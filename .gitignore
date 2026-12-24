@@ -1,5 +1,6 @@
 # ESP-IDF Build artifacts
 build/
+build-wifi/
 sdkconfig
 sdkconfig.old
 

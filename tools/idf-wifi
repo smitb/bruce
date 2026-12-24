@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Like tools/idf, but for the Wi-Fi only variant. It has its own build folder
+# and sdkconfig (build-wifi/), so both variants can be built side by side.
+#
+#   tools/idf-wifi build
+#   tools/idf-wifi -p /dev/ttyACM0 flash monitor
+#
+# After changing sdkconfig.defaults or sdkconfig.wifi: rm -r build-wifi
+set -euo pipefail
+exec "$(dirname "${BASH_SOURCE[0]}")/idf" \
+    -B build-wifi \
+    -D SDKCONFIG=build-wifi/sdkconfig \
+    -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.wifi" \
+    "$@"

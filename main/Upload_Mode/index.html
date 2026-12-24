@@ -78,7 +78,7 @@
 
   <section>
     <div class="row" style="justify-content:space-between">
-      <span class="hint">Finished? The ornament restarts and rejoins Zigbee.</span>
+      <span class="hint">Finished? The ornament restarts into normal mode.</span>
       <button id="done">Done</button>
     </div>
     <details style="margin-top:12px">
@@ -119,17 +119,25 @@ async function api(path, opts) {
   return t ? JSON.parse(t) : {};
 }
 
+// Without Zigbee, normal mode has a page at this address too: open it once it answers
+const wifiOnly = () => info && info.control === 'wifi';
+function backToControl() {
+  if (!wifiOnly()) return;
+  const again = () => api('/api/state').then(() => location.reload(), () => setTimeout(again, 2000));
+  setTimeout(again, 4000);
+}
+
 async function refresh() {
   info = await api('/api/info');
   library = (await api('/api/library')).clips;
-  // Position in flash = the clip number for Zigbee (endpoint 15)
+  // Position in flash = the clip number (Zigbee endpoint 15, or POST /api/play)
   const active = new Map(info.flash.clips.map((c, i) => [c.name, i + 1]));
   $('fwver').textContent = `${info.firmware} (${info.slot})`;
   $('status').textContent = `${info.flash.clips.length} clip(s) on the ornament · ` +
       `SD card ${info.sd.mounted ? mb(info.sd.free) + ' free' : 'not found'} · ${info.wifi}`;
   const rows = library.map(c => `<tr>
       <td><input type="checkbox" data-name="${esc(c.name)}" ${active.has(c.name) ? 'checked' : ''} ${c.valid ? '' : 'disabled'}></td>
-      <td>${esc(c.name)}${active.has(c.name) ? `<span class="tag" title="Clip number for Zigbee">on ornament · #${active.get(c.name)}</span>` : ''}${c.valid ? '' : ' <span class="hint">(damaged)</span>'}</td>
+      <td>${esc(c.name)}${active.has(c.name) ? `<span class="tag" title="Clip number">on ornament · #${active.get(c.name)}</span>` : ''}${c.valid ? '' : ' <span class="hint">(damaged)</span>'}</td>
       <td class="num">${c.duration.toFixed(1)} s</td>
       <td class="num">${kb(c.size)}</td>
       <td class="num"><button class="link" data-del="${esc(c.name)}">Delete</button></td></tr>`);
@@ -210,7 +218,8 @@ $('activate').onclick = async () => {
 
 $('done').onclick = async () => {
   await api('/api/done', {method: 'POST'}).catch(() => {});
-  document.body.innerHTML = '<main><h1>Restarting</h1><p class="sub">The ornament is back to normal. You can close this page.</p></main>';
+  document.body.innerHTML = `<main><h1>Restarting</h1><p class="sub">${wifiOnly() ? 'The control page opens here in a few seconds.' : 'The ornament is back to normal. You can close this page.'}</p></main>`;
+  backToControl();
 };
 
 $('savewifi').onclick = async () => {
@@ -232,7 +241,8 @@ $('fwfile').onchange = e => {
   x.onload = () => {
     if (x.status < 300) {
       const v = JSON.parse(x.responseText).version;
-      document.body.innerHTML = `<main><h1>Restarting</h1><p class="sub">Firmware ${esc(v)} installed. The ornament restarts and rejoins Zigbee. You can close this page.</p></main>`;
+      document.body.innerHTML = `<main><h1>Restarting</h1><p class="sub">Firmware ${esc(v)} installed. The ornament restarts into normal mode.${wifiOnly() ? '' : ' You can close this page.'}</p></main>`;
+      backToControl();
     } else {
       msg($('fwmsg'), x.responseText || x.statusText, 'err');
       busy = false; budget(); $('fwbar').hidden = true;

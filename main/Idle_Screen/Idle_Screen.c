@@ -203,6 +203,25 @@ esp_err_t idle_screen_show(const struct tm *local, int frame)
     return ESP_OK;
 }
 
+esp_err_t idle_screen_show_text(const char *title, const char lines[3][41])
+{
+    esp_err_t ret = lcd_canvas_alloc();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "No memory for the network screen");
+        return ret;
+    }
+    lcd_canvas_fill(SKY);
+    lcd_text(12, 16, title, STAR, 2);
+    for (int i = 0; i < 3; i++) {
+        lcd_text(12, 66 + i * 26, lines[i], TEXT, 1);
+    }
+    lcd_canvas_show();
+    lcd_canvas_deinit();
+    esp_lcd_panel_disp_sleep(panel_handle, false);
+    BK_Light(IDLE_SCREEN_BACKLIGHT);
+    return ESP_OK;
+}
+
 void idle_screen_hide(void)
 {
     BK_Light(0);

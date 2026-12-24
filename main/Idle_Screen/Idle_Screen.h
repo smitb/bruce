@@ -27,6 +27,9 @@
  */
 esp_err_t idle_screen_show(const struct tm *local, int frame);
 
+/** Show a title and three lines of text instead (how to reach the ornament, Wi-Fi only variant). */
+esp_err_t idle_screen_show_text(const char *title, const char lines[3][41]);
+
 /** Backlight off and panel asleep (before a clip, or at night). */
 void idle_screen_hide(void);
 

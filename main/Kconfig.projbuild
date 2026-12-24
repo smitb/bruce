@@ -1,0 +1,34 @@
+menu "Ode to Bruce"
+
+    choice BRUCE_CONTROL
+        prompt "How the ornament is controlled"
+        default BRUCE_CONTROL_ZIGBEE
+        help
+            Zigbee: an On/Off light on a Zigbee network; Wi-Fi only runs in
+            upload mode. Wi-Fi: no Zigbee at all; a web page and a JSON API
+            on the home network (or on the ornament's own one).
+            tools/idf-wifi builds the Wi-Fi variant (sdkconfig.wifi).
+
+        config BRUCE_CONTROL_ZIGBEE
+            bool "Zigbee"
+
+        config BRUCE_CONTROL_WIFI
+            bool "Wi-Fi only"
+    endchoice
+
+    config BRUCE_TIMEZONE
+        string "Time zone (POSIX TZ)"
+        depends on BRUCE_CONTROL_WIFI
+        default "CET-1CEST,M3.5.0,M10.5.0/3"
+        help
+            Local time for the Christmas countdown, including the daylight
+            saving rules. The default is Amsterdam/Berlin/Paris.
+            London: GMT0BST,M3.5.0/1,M10.5.0
+            New York: EST5EDT,M3.2.0,M11.1.0
+
+    config BRUCE_NTP_SERVER
+        string "NTP server"
+        depends on BRUCE_CONTROL_WIFI
+        default "pool.ntp.org"
+
+endmenu

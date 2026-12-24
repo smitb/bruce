@@ -24,5 +24,5 @@ In normal mode only `playback_task` in `main.c` touches the LED; the Zigbee modu
 | ON with no clips in flash | 3x red blink |
 | Upload mode | dim blue |
 | Zigbee Identify (idle) | white blink, 250 ms on / 250 ms off, until it ends |
-| BOOT held 3 s / 10 s | blue (release: upload mode) / red (release: Zigbee reset) |
+| BOOT held 3 s / 10 s | blue (release: upload mode) / red (release: Zigbee reset, or forget the Wi-Fi network) |
 | Idle | off |

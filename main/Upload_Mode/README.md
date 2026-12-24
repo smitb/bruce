@@ -17,7 +17,7 @@ firmware_confirm();             // keep a new OTA firmware that is still on tria
 
 | How | Effect |
 |-----|--------|
-| BOOT button held 3-10 s and released (normal mode), console `U`, or Zigbee upload mode switch (endpoint 11) ON | sets `bruce/upload`, restarts into upload mode |
+| BOOT button held 3-10 s and released (normal mode), console `U`, Zigbee upload mode switch (endpoint 11) ON, or the button on the control page (Wi-Fi only version) | sets `bruce/upload`, restarts into upload mode |
 | No valid clips in flash at boot | same, unless `bruce/after_up` is set (just left upload mode), so an empty store can't cause a loop |
 | Page *Done* button (`POST /api/done`), console `N`, or 10 minutes without an HTTP request | clears `bruce/upload`, sets `bruce/after_up`, restarts into normal mode |
 | Firmware installed (`POST /api/firmware`) | same, on the new firmware |
@@ -27,7 +27,7 @@ While in upload mode the LED is dim blue and the LCD shows how to reach the page
 ## Wi-Fi
 
 1. If Wi-Fi credentials were saved, it joins that network as a station (up to 15 s, 5 retries). The screen shows `http://bruce.local` and the IP address. Wi-Fi power save is off in this mode: in modem sleep the station misses multicast and `bruce.local` (mDNS) is not answered.
-2. Otherwise it opens its own network **Bruce-Upload** (WPA2, channel 6, at most 3 clients) and shows the password on screen. The password is derived from the MAC, so it stays the same for a device. The page is at `http://192.168.4.1`.
+2. Otherwise it opens its own network **Bruce-Upload** (**Bruce** in the Wi-Fi only version; WPA2, channel 6, at most 3 clients) and shows the password on screen. The password is derived from the MAC, so it stays the same for a device. The page is at `http://192.168.4.1`.
 
 The access point runs in APSTA mode so the page can still save home-network credentials (`POST /api/wifi`). They are stored by the Wi-Fi driver itself (`esp_wifi_set_config`), and the device restarts, still in upload mode, to join that network. mDNS announces `bruce.local` with an `_http._tcp` service.
 
@@ -38,7 +38,7 @@ The page (`index.html`, embedded in the firmware with `EMBED_TXTFILES`) and `too
 | Method + path | Body / result |
 |---------------|---------------|
 | `GET /` | the web page |
-| `GET /api/info` | Wi-Fi description, firmware version, running app slot (`ota_0`/`ota_1`), flash capacity/used/clips (in store order, so position + 1 is the Zigbee clip number; the page shows it as "on ornament · #N"), SD mounted/capacity/free |
+| `GET /api/info` | Wi-Fi description, firmware version, `control` (`zigbee`/`wifi`, the variant), running app slot (`ota_0`/`ota_1`), flash capacity/used/clips (in store order, so position + 1 is the Zigbee clip number; the page shows it as "on ornament · #N"), SD mounted/capacity/free |
 | `GET /api/library` | `{"clips": [{name, size, duration, fps, valid}, ...]}` |
 | `PUT /api/library/<name>[.clip]` | raw `.clip` bytes; `400` bad name, `409` busy activating, `413` larger than flash, `422` not a valid clip, `503` no SD card, `507` SD full |
 | `DELETE /api/library/<name>` | `404` if it doesn't exist |
