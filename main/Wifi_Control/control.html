@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ode to Bruce</title>
+<style>
+  :root { --bg:#f6f4ef; --card:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#e3e0d8;
+          --accent:#b3261e; --ok:#1f7a3d; --bar:#d9d5cb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#121214; --card:#1c1c1f; --ink:#ececef; --mute:#9a9aa2; --line:#2c2c31;
+            --accent:#e5534b; --ok:#3fb06a; --bar:#34343a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:22px; margin:4px 0 2px; }
+  h2 { font-size:15px; margin:0 0 6px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute); }
+  .sub { color:var(--mute); margin:0 0 18px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin:14px 0; }
+  button { font:inherit; border-radius:8px; border:1px solid var(--line); background:var(--card);
+           color:var(--ink); padding:10px 14px; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  #play { width:100%; padding:16px; font-size:19px; font-weight:600; border-color:var(--accent);
+          background:var(--accent); color:#fff; }
+  #play.on { background:var(--card); color:var(--accent); }
+  .clip { display:flex; width:100%; justify-content:space-between; gap:12px; text-align:left; border:0;
+          border-bottom:1px solid var(--line); border-radius:0; background:none; padding:12px 4px; }
+  .clip:last-child { border-bottom:0; }
+  .clip span:first-child { overflow-wrap:anywhere; }
+  .clip span:last-child { color:var(--mute); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .clip.on { color:var(--accent); font-weight:600; }
+  .set { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:46px;
+         border-bottom:1px solid var(--line); }
+  .set:last-child { border-bottom:0; }
+  input[type=checkbox] { width:22px; height:22px; accent-color:var(--accent); flex:none; }
+  input[type=range] { flex:1; min-width:0; max-width:260px; accent-color:var(--accent); }
+  select, input[type=text], input[type=password] { font:inherit; padding:8px 9px; border-radius:8px;
+         border:1px solid var(--line); background:var(--bg); color:var(--ink); }
+  input[type=text], input[type=password] { width:100%; }
+  .field { display:block; margin:10px 0 4px; color:var(--mute); font-size:14px; }
+  .hint { color:var(--mute); font-size:14px; margin:0 0 10px; }
+  .hours { white-space:nowrap; }
+  .hours select { padding:8px 4px; }
+  .err { color:var(--accent); margin:10px 0 0; }
+  .err:empty { display:none; }
+  details summary { cursor:pointer; color:var(--mute); padding:4px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Ode to Bruce</h1>
+  <p class="sub" id="status">Connecting…</p>
+
+  <button id="play" disabled>Play a scene</button>
+  <p class="err" id="err" role="alert"></p>
+
+  <section>
+    <h2>Scenes</h2>
+    <div id="clips"><p class="hint">Loading…</p></div>
+  </section>
+
+  <section id="settings">
+    <h2>Settings</h2>
+    <label class="set"><span>Volume</span><input type="range" id="volume" min="0" max="100" step="5"></label>
+    <label class="set"><span>Mute</span><input type="checkbox" id="mute"></label>
+    <label class="set"><span>Random order</span><input type="checkbox" id="shuffle"></label>
+    <label class="set"><span>Light follows the video</span><input type="checkbox" id="led"></label>
+    <label class="set"><span>Play a random scene every 15–60 minutes</span><input type="checkbox" id="timer"></label>
+    <label class="set"><span>Christmas countdown on the screen</span><input type="checkbox" id="countdown"></label>
+    <div class="set"><span>Active hours (timer and countdown)</span>
+      <span class="hours"><select id="countdown_from" aria-label="From"></select> – <select id="countdown_until" aria-label="Until"></select></span></div>
+    <label class="set"><span>Picture upside down</span><input type="checkbox" id="rotate"></label>
+  </section>
+
+  <section>
+    <h2>Clips and firmware</h2>
+    <p class="hint">Restarts the ornament into upload mode; this page then shows the clip library.</p>
+    <button id="upload">Open upload mode</button>
+  </section>
+
+  <section>
+    <details id="wifibox">
+      <summary>Wi-Fi settings</summary>
+      <p class="hint" style="margin-top:8px">The ornament joins this network. While it can't, it opens its own network “Bruce”.</p>
+      <label class="field" for="ssid">Network name</label><input type="text" id="ssid" autocomplete="off" autocapitalize="off" maxlength="32">
+      <label class="field" for="pass">Password</label><input type="password" id="pass" maxlength="63">
+      <p style="margin:12px 0 0"><button id="savewifi">Save and restart</button></p>
+    </details>
+  </section>
+  <p class="hint" id="fw"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SWITCHES = ['mute', 'shuffle', 'led', 'countdown', 'rotate', 'timer'];
+const NUMBERS = ['volume', 'countdown_from', 'countdown_until'];
+let state = null, clips = [], stopped = false, holdUntil = 0, clockSent = false;
+
+for (let h = 0; h <= 24; h++) {
+  const label = String(h).padStart(2, '0') + ':00';
+  if (h < 24) $('countdown_from').add(new Option(label, h));
+  $('countdown_until').add(new Option(label, h));
+}
+
+async function api(path, body) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(path, body === undefined ? {signal: ctl.signal}
+                                : {method: 'POST', body: JSON.stringify(body), signal: ctl.signal});
+    const t = await r.text();
+    if (!r.ok) throw new Error(t || r.statusText);
+    return JSON.parse(t);
+  } finally { clearTimeout(timer); }
+}
+
+// Run a request from a button; show what went wrong, if anything
+async function act(fn) {
+  $('err').textContent = '';
+  try { await fn(); } catch (e) { $('err').textContent = e.message; }
+}
+
+function show() {
+  const s = state;
+  $('play').disabled = !clips.length;
+  $('play').textContent = s.playing ? 'Stop' : 'Play a scene';
+  $('play').classList.toggle('on', s.playing);
+  $('clips').querySelectorAll('.clip').forEach((b, i) => b.classList.toggle('on', s.clip === i + 1));
+  const now = s.playing && clips[s.clip - 1] ? `Playing ${clips[s.clip - 1].name}` : 'Ready';
+  $('status').textContent = `${now} · ${s.own_network ? 'own network ' : 'Wi-Fi '}${s.wifi}`;
+  $('fw').textContent = `Firmware ${s.firmware} · http://${s.ip}` +
+      (s.time ? ` · clock ${s.time.slice(11, 16)}` : ' · clock not set');
+  if (Date.now() > holdUntil) {   // don't fight the finger on a control
+    SWITCHES.forEach(k => { $(k).checked = s[k]; });
+    NUMBERS.forEach(k => { $(k).value = s[k]; });
+  }
+}
+
+async function loadClips() {
+  clips = (await api('/api/clips')).clips;
+  $('clips').replaceChildren(...clips.map((c, i) => {
+    const b = document.createElement('button'), name = document.createElement('span'), len = document.createElement('span');
+    b.className = 'clip';
+    name.textContent = c.name;
+    len.textContent = c.duration.toFixed(1) + ' s';
+    b.append(name, len);
+    b.onclick = () => act(async () => { await api('/api/play', {clip: i + 1}); soon(); });
+    return b;
+  }));
+  if (!clips.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'No clips on the ornament yet. Add some in upload mode, below.';
+    $('clips').append(p);
+  }
+}
+
+let pollTimer;
+function soon(ms = 300) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
+
+async function poll() {
+  if (stopped) return;
+  try {
+    if (!state) await loadClips();
+    state = await api('/api/state');
+    if (stopped) return;
+    if (!state.time && !clockSent) {   // no internet: the ornament takes the time from this device
+      clockSent = true;
+      await api('/api/time', {epoch: Math.floor(Date.now() / 1000)});
+    }
+    show();
+  } catch (e) {
+    if (stopped) return;
+    $('status').textContent = 'Cannot reach the ornament; trying again…';
+    state = null;
+    clockSent = false;
+  }
+  soon(document.hidden ? 10000 : 2000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) soon(0); });
+
+$('play').onclick = () => act(async () => {
+  if (state && state.playing) await api('/api/stop', {}); else await api('/api/play', {});
+  soon();
+});
+
+function setting(id, value) {
+  holdUntil = Date.now() + 1500;
+  act(() => api('/api/settings', {[id]: value}));
+}
+SWITCHES.forEach(k => { $(k).onchange = e => setting(k, e.target.checked); });
+NUMBERS.forEach(k => { $(k).onchange = e => setting(k, Number(e.target.value)); });
+$('volume').oninput = () => { holdUntil = Date.now() + 1500; };
+
+function restarting(text) {
+  stopped = true;
+  const h = document.createElement('h1'), p = document.createElement('p');
+  h.textContent = 'Restarting';
+  p.className = 'sub';
+  p.textContent = text;
+  document.querySelector('main').replaceChildren(h, p);
+}
+
+$('upload').onclick = () => act(async () => {
+  await api('/api/upload', {});
+  restarting('Opening upload mode; this takes about 15 seconds. If this page does not change, check the Wi-Fi network of this device and the address on the ornament’s screen.');
+  const again = async () => {   // upload mode answers /api/info, this mode doesn't
+    try { await api('/api/info'); location.reload(); } catch { setTimeout(again, 2000); }
+  };
+  setTimeout(again, 4000);
+});
+
+$('savewifi').onclick = () => act(async () => {
+  const ssid = $('ssid').value;
+  if (!ssid) throw new Error('Enter the network name first');
+  await api('/api/wifi', {ssid, password: $('pass').value});
+  restarting(`The ornament now joins “${ssid}”. Connect this device to that network and open http://bruce.local. If the ornament can't join, its own network comes back after a minute.`);
+});
+
+poll();
+</script>
+</body>
+</html>

@@ -25,6 +25,7 @@
 #include "mdns.h"
 #include "nvs.h"
 #include "Clip_Library.h"
+#include "Http_Util.h"
 #include "LCD_Text.h"
 #include "Media_Store.h"
 #include "RGB.h"
@@ -35,7 +36,7 @@ static const char *TAG = "UPLOAD_MODE";
 #define NVS_NAMESPACE     "bruce"
 #define NVS_KEY_UPLOAD    "upload"     // 1 = boot into upload mode
 #define NVS_KEY_LEFT      "after_up"   // 1 = previous boot left upload mode
-#define AP_SSID           "Bruce-Upload"
+#define AP_SSID           WIFI_AP_SSID
 #define HOSTNAME          "bruce"
 #define STA_TIMEOUT_MS    15000
 #define IDLE_TIMEOUT_US   (10LL * 60 * 1000000)
@@ -215,8 +216,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-/** AP password: stable per device (derived from its MAC), shown on screen. */
-static void ap_password(char *out, size_t len)
+void upload_mode_ap_password(char *out, size_t len)
 {
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
@@ -251,17 +251,17 @@ static void start_wifi(void)
             snprintf(s_line[1], sizeof(s_line[1]), "or http://%s", s_ip);
             snprintf(s_line[2], sizeof(s_line[2]), "Wi-Fi: %.32s", (char *)sta.sta.ssid);
             snprintf(s_net_desc, sizeof(s_net_desc), "on Wi-Fi %.32s", (char *)sta.sta.ssid);
-            ESP_LOGI(TAG, "Connected to %s, http://%s", (char *)sta.sta.ssid, s_ip);
+            ESP_LOGI(TAG, "Connected to %.32s, http://%s", (char *)sta.sta.ssid, s_ip);
             return;
         }
-        ESP_LOGW(TAG, "Could not join %s; starting own network", (char *)sta.sta.ssid);
+        ESP_LOGW(TAG, "Could not join %.32s; starting own network", (char *)sta.sta.ssid);
         esp_wifi_stop();
     }
 
     // Own network. APSTA so the page can still save home Wi-Fi credentials.
     s_ap_mode = true;
     char pass[12];
-    ap_password(pass, sizeof(pass));
+    upload_mode_ap_password(pass, sizeof(pass));
     wifi_config_t ap = {
         .ap = {
             .ssid = AP_SSID,
@@ -293,24 +293,6 @@ static void start_mdns(void)
 
 /* ---------- HTTP helpers ---------- */
 
-static esp_err_t send_json(httpd_req_t *req, cJSON *j)
-{
-    char *s = cJSON_PrintUnformatted(j);
-    cJSON_Delete(j);
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t ret = httpd_resp_sendstr(req, s ? s : "{}");
-    cJSON_free(s);
-    return ret;
-}
-
-static esp_err_t send_error(httpd_req_t *req, const char *status, const char *msg)
-{
-    httpd_resp_set_status(req, status);
-    httpd_resp_set_type(req, "text/plain");
-    return httpd_resp_sendstr(req, msg);
-}
-
 static void touch(void)
 {
     s_last_activity = esp_timer_get_time();
@@ -338,26 +320,6 @@ static bool name_from_uri(const char *uri, char *out, size_t len)
     return clip_library_valid_name(out);
 }
 
-static int read_body(httpd_req_t *req, char *buf, size_t len)
-{
-    if (req->content_len >= len) {
-        return -1;
-    }
-    size_t got = 0;
-    while (got < req->content_len) {
-        int r = httpd_req_recv(req, buf + got, req->content_len - got);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
-        if (r <= 0) {
-            return -1;
-        }
-        got += r;
-    }
-    buf[got] = 0;
-    return got;
-}
-
 /* ---------- HTTP handlers ---------- */
 
 static esp_err_t h_index(httpd_req_t *req)
@@ -375,6 +337,11 @@ static esp_err_t h_info(httpd_req_t *req)
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "wifi", s_net_desc);
     cJSON_AddStringToObject(j, "firmware", esp_app_get_description()->version);
+#if CONFIG_BRUCE_CONTROL_WIFI
+    cJSON_AddStringToObject(j, "control", "wifi");
+#else
+    cJSON_AddStringToObject(j, "control", "zigbee");
+#endif
     cJSON_AddStringToObject(j, "slot", esp_ota_get_running_partition()->label);
     cJSON *flash = cJSON_AddObjectToObject(j, "flash");
     cJSON_AddNumberToObject(flash, "capacity", media_store_capacity());
@@ -393,7 +360,7 @@ static esp_err_t h_info(httpd_req_t *req)
     cJSON_AddBoolToObject(sd, "mounted", sd_is_mounted());
     cJSON_AddNumberToObject(sd, "capacity", (double)sd_capacity());
     cJSON_AddNumberToObject(sd, "free", (double)sd_free());
-    return send_json(req, j);
+    return http_send_json(req, j);
 }
 
 static esp_err_t h_library(httpd_req_t *req)
@@ -415,7 +382,7 @@ static esp_err_t h_library(httpd_req_t *req)
         cJSON_AddBoolToObject(o, "color", lib[i].color);
         cJSON_AddItemToArray(arr, o);
     }
-    return send_json(req, j);
+    return http_send_json(req, j);
 }
 
 static esp_err_t h_upload(httpd_req_t *req)
@@ -424,16 +391,16 @@ static esp_err_t h_upload(httpd_req_t *req)
     char name[CLIP_NAME_MAX + 8];
     touch();
     if (!name_from_uri(req->uri, name, sizeof(name))) {
-        return send_error(req, "400 Bad Request", "Invalid clip name (letters, digits, space, - _ . only)");
+        return http_send_error(req, "400 Bad Request", "Invalid clip name (letters, digits, space, - _ . only)");
     }
     if (!sd_is_mounted()) {
-        return send_error(req, "503 Service Unavailable", "No SD card in the ornament");
+        return http_send_error(req, "503 Service Unavailable", "No SD card in the ornament");
     }
     if (atomic_load(&s_activating)) {
-        return send_error(req, "409 Conflict", "Busy writing to the ornament, try again shortly");
+        return http_send_error(req, "409 Conflict", "Busy writing to the ornament, try again shortly");
     }
     if (req->content_len > media_store_capacity()) {
-        return send_error(req, "413 Payload Too Large", "Clip is larger than the ornament's flash");
+        return http_send_error(req, "413 Payload Too Large", "Clip is larger than the ornament's flash");
     }
 
     xSemaphoreTake(s_lib_lock, portMAX_DELAY);
@@ -467,17 +434,17 @@ static esp_err_t h_upload(httpd_req_t *req)
         ui_status(ST_IDLE, "Added %.30s", name);
         cJSON *j = cJSON_CreateObject();
         cJSON_AddStringToObject(j, "name", name);
-        return send_json(req, j);
+        return http_send_json(req, j);
     }
     ESP_LOGW(TAG, "Upload of %s failed: %s", name, esp_err_to_name(ret));
     ui_status(ST_ERROR, "Upload failed: %.24s", name);
     if (ret == ESP_ERR_INVALID_CRC) {
-        return send_error(req, "422 Unprocessable Entity", "Not a valid .clip file (header or checksum mismatch)");
+        return http_send_error(req, "422 Unprocessable Entity", "Not a valid .clip file (header or checksum mismatch)");
     }
     if (ret == ESP_ERR_NO_MEM) {
-        return send_error(req, "507 Insufficient Storage", "SD card is full");
+        return http_send_error(req, "507 Insufficient Storage", "SD card is full");
     }
-    return send_error(req, "500 Internal Server Error", "Upload failed; try again");
+    return http_send_error(req, "500 Internal Server Error", "Upload failed; try again");
 }
 
 static esp_err_t h_delete(httpd_req_t *req)
@@ -485,18 +452,18 @@ static esp_err_t h_delete(httpd_req_t *req)
     char name[CLIP_NAME_MAX + 8];
     touch();
     if (!name_from_uri(req->uri, name, sizeof(name))) {
-        return send_error(req, "400 Bad Request", "Invalid clip name");
+        return http_send_error(req, "400 Bad Request", "Invalid clip name");
     }
     if (atomic_load(&s_activating)) {
-        return send_error(req, "409 Conflict", "Busy writing to the ornament");
+        return http_send_error(req, "409 Conflict", "Busy writing to the ornament");
     }
     xSemaphoreTake(s_lib_lock, portMAX_DELAY);
     esp_err_t ret = clip_library_delete(name);
     xSemaphoreGive(s_lib_lock);
     if (ret != ESP_OK) {
-        return send_error(req, "404 Not Found", "No such clip");
+        return http_send_error(req, "404 Not Found", "No such clip");
     }
-    return send_json(req, cJSON_CreateObject());
+    return http_send_json(req, cJSON_CreateObject());
 }
 
 static char s_act_names[STORE_MAX_CLIPS][CLIP_NAME_MAX + 1];
@@ -536,9 +503,9 @@ static esp_err_t h_activate(httpd_req_t *req)
     static char body[STORE_MAX_CLIPS * (CLIP_NAME_MAX + 4) + 8];
     touch();
     if (atomic_exchange(&s_activating, true)) {
-        return send_error(req, "409 Conflict", "Already writing");
+        return http_send_error(req, "409 Conflict", "Already writing");
     }
-    cJSON *arr = read_body(req, body, sizeof(body)) >= 0 ? cJSON_Parse(body) : NULL;
+    cJSON *arr = http_read_body(req, body, sizeof(body)) >= 0 ? cJSON_Parse(body) : NULL;
     int n = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : -1;
     bool ok = n > 0 && n <= (int)STORE_MAX_CLIPS;
     for (int i = 0; ok && i < n; i++) {
@@ -551,7 +518,7 @@ static esp_err_t h_activate(httpd_req_t *req)
     cJSON_Delete(arr);
     if (!ok) {
         atomic_store(&s_activating, false);
-        return send_error(req, "400 Bad Request", "Expected a JSON list of clip names");
+        return http_send_error(req, "400 Bad Request", "Expected a JSON list of clip names");
     }
     s_act_count = n;
     s_message[0] = 0;
@@ -560,10 +527,10 @@ static esp_err_t h_activate(httpd_req_t *req)
     s_total = 0;
     if (xTaskCreate(activate_task, "activate", 6144, NULL, 5, NULL) != pdPASS) {
         atomic_store(&s_activating, false);
-        return send_error(req, "500 Internal Server Error", "Out of memory");
+        return http_send_error(req, "500 Internal Server Error", "Out of memory");
     }
     httpd_resp_set_status(req, "202 Accepted");
-    return send_json(req, cJSON_CreateObject());
+    return http_send_json(req, cJSON_CreateObject());
 }
 
 /** Firmware update: the body is an app image (build/bruce.bin), written to the other OTA slot. */
@@ -573,13 +540,13 @@ static esp_err_t h_firmware(httpd_req_t *req)
     touch();
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (slot == NULL) {
-        return send_error(req, "500 Internal Server Error", "No OTA slot in the partition table (flash over USB once)");
+        return http_send_error(req, "500 Internal Server Error", "No OTA slot in the partition table (flash over USB once)");
     }
     if (req->content_len == 0 || req->content_len > slot->size) {
-        return send_error(req, "413 Payload Too Large", "Not a firmware image of this ornament (wrong size)");
+        return http_send_error(req, "413 Payload Too Large", "Not a firmware image of this ornament (wrong size)");
     }
     if (atomic_exchange(&s_activating, true)) {
-        return send_error(req, "409 Conflict", "Busy writing to the ornament, try again shortly");
+        return http_send_error(req, "409 Conflict", "Busy writing to the ornament, try again shortly");
     }
 
     // Sequential writes erase as they go, so no long erase stalls the connection.
@@ -623,16 +590,16 @@ static esp_err_t h_firmware(httpd_req_t *req)
         ui_status(ST_ERROR, "Firmware update failed");
         atomic_store(&s_activating, false);
         if (ret == ESP_ERR_OTA_VALIDATE_FAILED || ret == ESP_ERR_INVALID_VERSION) {
-            return send_error(req, "422 Unprocessable Entity", "Not a firmware image of this ornament (bruce.bin)");
+            return http_send_error(req, "422 Unprocessable Entity", "Not a firmware image of this ornament (bruce.bin)");
         }
-        return send_error(req, "500 Internal Server Error", "Firmware update failed; try again");
+        return http_send_error(req, "500 Internal Server Error", "Firmware update failed; try again");
     }
     ESP_LOGI(TAG, "Firmware %s written to %s; restarting", desc.version, slot->label);
     ui_status(ST_DONE, "Firmware %.20s, restarting", desc.version);
     restart_soon(false);   // into normal mode on the new firmware; s_activating stays set
     cJSON *j = cJSON_CreateObject();
     cJSON_AddStringToObject(j, "version", desc.version);
-    return send_json(req, j);
+    return http_send_json(req, j);
 }
 
 static esp_err_t h_progress(httpd_req_t *req)
@@ -643,42 +610,34 @@ static esp_err_t h_progress(httpd_req_t *req)
     cJSON_AddNumberToObject(j, "done", s_done);
     cJSON_AddNumberToObject(j, "total", s_total);
     cJSON_AddStringToObject(j, "message", s_message);
-    return send_json(req, j);
+    return http_send_json(req, j);
 }
 
 static esp_err_t h_wifi(httpd_req_t *req)
 {
-    char body[200];
+    wifi_config_t sta;
     touch();
-    cJSON *j = read_body(req, body, sizeof(body)) >= 0 ? cJSON_Parse(body) : NULL;
-    const char *ssid = cJSON_GetStringValue(cJSON_GetObjectItem(j, "ssid"));
-    const char *pass = cJSON_GetStringValue(cJSON_GetObjectItem(j, "password"));
-    if (ssid == NULL || !*ssid || strlen(ssid) > 32 || (pass && strlen(pass) > 63)) {
-        cJSON_Delete(j);
-        return send_error(req, "400 Bad Request", "Expected {\"ssid\": ..., \"password\": ...}");
+    if (http_read_wifi_config(req, &sta) != ESP_OK) {
+        return http_send_error(req, "400 Bad Request", "Expected {\"ssid\": ..., \"password\": ...}");
     }
-    wifi_config_t sta = {0};
-    strlcpy((char *)sta.sta.ssid, ssid, sizeof(sta.sta.ssid));
-    strlcpy((char *)sta.sta.password, pass ? pass : "", sizeof(sta.sta.password));
-    cJSON_Delete(j);
     esp_err_t ret = esp_wifi_set_config(WIFI_IF_STA, &sta);   // stored in NVS by the Wi-Fi driver
     if (ret != ESP_OK) {
-        return send_error(req, "500 Internal Server Error", esp_err_to_name(ret));
+        return http_send_error(req, "500 Internal Server Error", esp_err_to_name(ret));
     }
-    ESP_LOGI(TAG, "Saved Wi-Fi network %s; restarting", (char *)sta.sta.ssid);
+    ESP_LOGI(TAG, "Saved Wi-Fi network %.32s; restarting", (char *)sta.sta.ssid);
     ui_status(ST_IDLE, "Saved Wi-Fi, restarting...");
     restart_soon(true);
-    return send_json(req, cJSON_CreateObject());
+    return http_send_json(req, cJSON_CreateObject());
 }
 
 static esp_err_t h_done(httpd_req_t *req)
 {
     if (atomic_load(&s_activating)) {
-        return send_error(req, "409 Conflict", "Still writing to the ornament");
+        return http_send_error(req, "409 Conflict", "Still writing to the ornament");
     }
     ui_status(ST_IDLE, "Restarting...");
     restart_soon(false);
-    return send_json(req, cJSON_CreateObject());
+    return http_send_json(req, cJSON_CreateObject());
 }
 
 static void start_http(void)

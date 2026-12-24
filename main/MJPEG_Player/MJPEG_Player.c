@@ -120,6 +120,7 @@ static void player_task(void *arg)
     uint8_t *fb[NUM_FRAME_BUFFERS] = {0};
     bool in_flight[NUM_FRAME_BUFFERS] = {0};
     size_t fb_size = 0;
+    int n_fb = NUM_FRAME_BUFFERS;
     jpeg_dec_handle_t dec = NULL;
     bool backlight_on = false;
 
@@ -175,13 +176,19 @@ static void player_task(void *arg)
             continue;
         }
         if (fb_size == 0) {
-            for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {
+            for (int i = 0; i < n_fb; i++) {
                 fb[i] = jpeg_calloc_align(out_len, 16);
                 if (fb[i] == NULL) {
-                    ESP_LOGE(TAG, "Out of memory for %d x %d byte frame buffers",
-                             NUM_FRAME_BUFFERS, out_len);
-                    goto done;
+                    n_fb = i;
                 }
+            }
+            if (n_fb == 0) {
+                ESP_LOGE(TAG, "Out of memory for a %d byte frame buffer", out_len);
+                goto done;
+            }
+            if (n_fb < NUM_FRAME_BUFFERS) {
+                // Decoding now waits for each transfer: more dropped frames, but it plays
+                ESP_LOGW(TAG, "Memory for only %d frame buffer(s)", n_fb);
             }
             fb_size = out_len;
         } else if ((size_t)out_len > fb_size) {
@@ -220,7 +227,7 @@ static void player_task(void *arg)
             BK_Light(100);
             backlight_on = true;
         }
-        k = (k + 1) % NUM_FRAME_BUFFERS;
+        k = (k + 1) % n_fb;
     }
 
     for (int i = 0; i < NUM_FRAME_BUFFERS; i++) {

@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ESP-IDF firmware (C, target **ESP32-C6**) for a Christmas ornament that plays one of several synced MJPEG video + WAV audio clips on a 172x320 ST7789T LCD and MAX98357A I2S amp when a Zigbee **ON** command arrives. The device is a Zigbee End Device exposing an HA On/Off Light ("Ode to Bruce", manufacturer Nakatomi, endpoint 10); it switches itself back OFF when playback finishes. Endpoint 11 is an On/Off "upload mode" switch, endpoint 12 an On/Off "LED during playback" switch (saved in NVS `bruce/led`), endpoint 13 an On/Off mute switch (`bruce/mute`), endpoint 14 an Analog Output volume 0-100 (`bruce/vol`), endpoint 15 an Analog Output clip number (write N plays clip N, 0 stops; reports the playing clip, 0 when idle; max = clip count), endpoint 16 an On/Off shuffle switch (random/sequential, `bruce/mode`), endpoint 17 an On/Off switch for the Christmas countdown on the idle screen (`bruce/idle`; the clock comes from the coordinator's Time cluster), endpoints 18/19 Analog Outputs with the countdown hours from 0-23 / until 0-24 (`bruce/idle_from`/`idle_until`, default 7-23; from > until wraps past midnight, equal = all day), endpoint 20 an On/Off switch that turns the picture 180° (`bruce/rot`, for an ornament hung upside down; `LCD_Set_Rotated()`, applied after the clip if one plays, also on the upload-mode screen). A separate **upload mode** (Wi-Fi + web page, no Zigbee) manages the clips and installs firmware updates (OTA).
 
+**Two variants from one source tree** (`main/Kconfig.projbuild`, choice `BRUCE_CONTROL`): Zigbee (default, described above) and **Wi-Fi only** (`CONFIG_BRUCE_CONTROL_WIFI`; `sdkconfig.wifi` on top of `sdkconfig.defaults`), without any Zigbee, controlled from a web page and JSON API in normal mode (`main/Wifi_Control/`). `main.c` talks to either through the `control_*()` functions in `main/Control/Control.h`; a new setting needs a control in both modules (the timer, `bruce/timer`, is Wi-Fi only). Same partitions and project name on purpose: an ornament can switch variants by OTA.
+
 ## Build / flash
 
 No tests or linter exist; verification is a build plus running on hardware. ESP-IDF is not installed on the host: `tools/idf` runs `idf.py` inside the `espressif/idf:v5.3.2` Docker image (same as `.devcontainer`), passing through the serial port (`-p`, else `ESPPORT`, else the first `/dev/ttyACM*`/`/dev/ttyUSB*`). `shell` is only recognised as the first argument.
@@ -16,10 +18,11 @@ tools/idf -p /dev/ttyACM0 flash monitor   # Ctrl+] exits monitor
 tools/idf fullclean && tools/idf build    # after editing partitions.csv
 rm sdkconfig && tools/idf fullclean && tools/idf build   # after editing sdkconfig.defaults
 tools/idf -p /dev/ttyACM0 erase-flash     # resets Zigbee pairing AND the clips in flash
+tools/idf-wifi build                      # Wi-Fi only variant, in build-wifi/ (rm -r build-wifi after editing sdkconfig.*)
 tools/idf shell                           # bash in the container (esptool.py, parttool.py, ...)
 ```
 
-CI: `.github/workflows/build.yml` builds every push/PR in the same image and uploads the binaries; pushing a tag `v*` creates a GitHub Release (pre-release when the tag contains `-`, e.g. `v0.1.0-alpha`). The app version comes from `git describe`.
+CI: `.github/workflows/build.yml` builds both variants on every push/PR in the same image and uploads the binaries; pushing a tag `v*` creates a GitHub Release (pre-release when the tag contains `-`, e.g. `v0.1.0-alpha`). The app version comes from `git describe`.
 
 Clips (host Python + ffmpeg, no container needed):
 
