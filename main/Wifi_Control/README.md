@@ -30,7 +30,7 @@ Errors are an HTTP status with a plain-text message. `tools/ornament` has comman
 | `GET /api/clips` | `{"clips": [{name, duration}, ...]}`; position + 1 is the clip number |
 | `POST /api/play` | no body: the ornament picks a clip (ignored while one plays); `{"clip": N}`: clip N, also mid-clip. `404` no such clip, `409` no clips |
 | `POST /api/stop` | stops the clip |
-| `POST /api/settings` | any of `volume` (0-100), `mute`, `shuffle`, `led`, `countdown`, `rotate`, `timer` (true/false), `countdown_from` (0-23), `countdown_until` (0-24); saved. `400` for anything else, and then nothing changes |
+| `POST /api/settings` | any of `volume` (0-100), `mute`, `shuffle`, `led`, `countdown`, `second_day` (Christmas animation on 26 December too), `rotate`, `timer` (true/false), `countdown_from` (0-23), `countdown_until` (0-24); saved. `400` for anything else, and then nothing changes |
 | `POST /api/time` | `{"epoch": seconds}`; ignored once NTP has set the clock |
 | `POST /api/wifi` | `{"ssid": ..., "password": ...}`; saves and restarts |
 | `POST /api/upload` | restarts into upload mode |

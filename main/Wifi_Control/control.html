@@ -70,6 +70,7 @@
     <label class="set"><span>Light follows the video</span><input type="checkbox" id="led"></label>
     <label class="set"><span>Play a random scene every 15–60 minutes</span><input type="checkbox" id="timer"></label>
     <label class="set"><span>Christmas countdown on the screen</span><input type="checkbox" id="countdown"></label>
+    <label class="set"><span>Christmas animation on 26 December too</span><input type="checkbox" id="second_day"></label>
     <div class="set"><span>Active hours (timer and countdown)</span>
       <span class="hours"><select id="countdown_from" aria-label="From"></select> – <select id="countdown_until" aria-label="Until"></select></span></div>
     <label class="set"><span>Picture upside down</span><input type="checkbox" id="rotate"></label>
@@ -94,7 +95,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const SWITCHES = ['mute', 'shuffle', 'led', 'countdown', 'rotate', 'timer'];
+const SWITCHES = ['mute', 'shuffle', 'led', 'countdown', 'second_day', 'rotate', 'timer'];
 const NUMBERS = ['volume', 'countdown_from', 'countdown_until'];
 let state = null, clips = [], stopped = false, holdUntil = 0, clockSent = false;
 

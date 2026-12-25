@@ -64,6 +64,9 @@ typedef enum {
     EVT_ROTATE_ON,      // Zigbee rotate switch: picture upside down or not
     EVT_ROTATE_OFF,
     EVT_ROTATE_TOGGLE,  // console 'o'
+    EVT_SECOND_DAY_ON,  // Zigbee second Christmas day switch: animation on 26 December too
+    EVT_SECOND_DAY_OFF,
+    EVT_SECOND_DAY_TOGGLE,  // console 'x'
     EVT_TIMER,          // Wi-Fi only variant: arg = 1 play a random clip now and then, 0 don't
     // Debug console: SD clip library round trip without Wi-Fi
     EVT_LIB_LIST,
@@ -103,6 +106,7 @@ static bool post_event_arg(app_event_t evt, int arg)
 }
 static bool s_identify = false;     // Zigbee Identify running: blink white when idle
 static bool s_countdown = true;     // Christmas countdown on the idle screen
+static bool s_second_day = false;   // Christmas animation on 26 December (second Christmas day) too
 static bool s_rotated = false;      // picture turned 180 degrees (ornament hung the other way round)
 
 // Idle screen: shown from hour s_idle_from until hour s_idle_until local time
@@ -113,7 +117,7 @@ static bool s_rotated = false;      // picture turned 180 degrees (ornament hung
 static uint8_t s_idle_from = IDLE_SCREEN_FROM_H;    // 0-23
 static uint8_t s_idle_until = IDLE_SCREEN_UNTIL_H;  // 0-24
 static int s_screen_day = -1;       // day the idle screen shows, -1 = screen off
-static int s_screen_frame = -1;     // Christmas Day animation frame it shows, -1 = still picture
+static int s_screen_frame = -1;     // Christmas animation frame it shows, -1 = still picture
 // Timer (Wi-Fi only variant): a random clip, a random time after the last one.
 // Only inside the countdown hours, so it is quiet at night.
 #define TIMER_MIN_S (15 * 60)
@@ -159,7 +163,7 @@ static void load_selection(void)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100, idle = 1, rot = 0;
+        uint8_t mode = PLAY_RANDOM, led = 1, mute = 0, vol = 100, idle = 1, rot = 0, day2 = 0;
         uint8_t idle_from = IDLE_SCREEN_FROM_H, idle_until = IDLE_SCREEN_UNTIL_H;
         uint16_t next = 0;
         nvs_get_u8(h, "mode", &mode);
@@ -171,6 +175,7 @@ static void load_selection(void)
         nvs_get_u8(h, "idle_from", &idle_from);
         nvs_get_u8(h, "idle_until", &idle_until);
         nvs_get_u8(h, "rot", &rot);
+        nvs_get_u8(h, "xmas2", &day2);
 #if CONFIG_BRUCE_CONTROL_WIFI
         uint8_t timer = 0;
         nvs_get_u8(h, "timer", &timer);
@@ -178,6 +183,7 @@ static void load_selection(void)
 #endif
         nvs_close(h);
         s_rotated = rot != 0;
+        s_second_day = day2 != 0;
         s_idle_from = idle_from > 23 ? IDLE_SCREEN_FROM_H : idle_from;
         s_idle_until = idle_until > 24 ? IDLE_SCREEN_UNTIL_H : idle_until;
         s_volume = vol > 100 ? 100 : vol;
@@ -202,6 +208,7 @@ static void save_selection(void)
         nvs_set_u8(h, "idle_from", s_idle_from);
         nvs_set_u8(h, "idle_until", s_idle_until);
         nvs_set_u8(h, "rot", s_rotated);
+        nvs_set_u8(h, "xmas2", s_second_day);
 #if CONFIG_BRUCE_CONTROL_WIFI
         nvs_set_u8(h, "timer", s_timer);
 #endif
@@ -322,8 +329,9 @@ static void update_idle_screen(void)
         return;
     }
     int day = t.tm_year * 400 + t.tm_yday;
-    // On Christmas Day the screen animates: a new frame every IDLE_SCREEN_FRAME_MS
-    int frame = idle_screen_days_until_christmas(&t) == 0
+    // On Christmas Day (and the 26th, if switched on) the screen animates: a new
+    // frame every IDLE_SCREEN_FRAME_MS
+    int frame = idle_screen_is_christmas(&t, s_second_day)
               ? (int)(esp_timer_get_time() / 1000 / IDLE_SCREEN_FRAME_MS % IDLE_SCREEN_FRAMES) : -1;
     if ((day != s_screen_day || frame != s_screen_frame) && idle_screen_show(&t, frame) == ESP_OK) {
         s_screen_day = day;   // on failure (no memory) it tries again at the next check
@@ -331,7 +339,7 @@ static void update_idle_screen(void)
     }
 }
 
-/** True while the idle screen shows the Christmas Day animation. */
+/** True while the idle screen shows the Christmas animation. */
 static bool idle_screen_animating(void)
 {
     return s_screen_day >= 0 && s_screen_frame >= 0;
@@ -349,6 +357,20 @@ static void countdown_event(app_event_t evt)
         save_selection();
     }
     ESP_LOGI(TAG, "Countdown on the idle screen %s", on ? "on" : "off");
+}
+
+/** Second Christmas day switch events (playback task only), like led_event(). */
+static void second_day_event(app_event_t evt)
+{
+    bool on = evt == EVT_SECOND_DAY_TOGGLE ? !s_second_day : evt == EVT_SECOND_DAY_ON;
+    if (evt == EVT_SECOND_DAY_TOGGLE) {
+        control_set_second_day_switch(on);
+    }
+    if (on != s_second_day) {
+        s_second_day = on;
+        save_selection();
+    }
+    ESP_LOGI(TAG, "Christmas animation on 26 December %s", on ? "on" : "off");
 }
 
 /**
@@ -541,6 +563,9 @@ static bool play_clip(const media_clip_t *clip)
             if (evt == EVT_ROTATE_ON || evt == EVT_ROTATE_OFF || evt == EVT_ROTATE_TOGGLE) {
                 rotate_event(evt, false);
             }
+            if (evt == EVT_SECOND_DAY_ON || evt == EVT_SECOND_DAY_OFF || evt == EVT_SECOND_DAY_TOGGLE) {
+                second_day_event(evt);   // takes effect after the clip
+            }
             if (evt == EVT_TIMER) {
                 timer_event(msg.arg);
             }
@@ -684,7 +709,7 @@ static void playback_task(void *arg)
             update_idle_screen();
         }
         // Wake while idle to blink for Identify, every frame of the Christmas
-        // Day animation, and every minute while the countdown is on (new day, night)
+        // animation, and every minute while the countdown is on (new day, night)
         TickType_t wait = s_identify ? pdMS_TO_TICKS(IDENTIFY_BLINK_MS)
                         : idle_screen_animating() ? pdMS_TO_TICKS(IDLE_SCREEN_FRAME_MS)
                         : s_countdown ? pdMS_TO_TICKS(IDLE_CHECK_MS) : portMAX_DELAY;
@@ -775,6 +800,11 @@ static void playback_task(void *arg)
         case EVT_ROTATE_TOGGLE:
             rotate_event(evt, true);
             break;
+        case EVT_SECOND_DAY_ON:
+        case EVT_SECOND_DAY_OFF:
+        case EVT_SECOND_DAY_TOGGLE:
+            second_day_event(evt);
+            break;
         case EVT_TIMER:
             timer_event(msg.arg);
             break;
@@ -811,6 +841,7 @@ static bool on_wifi_set(wifi_setting_t setting, int value)
     case WIFI_SET_SHUFFLE:          return post_event_arg(EVT_SHUFFLE, value);
     case WIFI_SET_COUNTDOWN:        return post_event(value ? EVT_COUNTDOWN_ON : EVT_COUNTDOWN_OFF);
     case WIFI_SET_ROTATE:           return post_event(value ? EVT_ROTATE_ON : EVT_ROTATE_OFF);
+    case WIFI_SET_SECOND_DAY:       return post_event(value ? EVT_SECOND_DAY_ON : EVT_SECOND_DAY_OFF);
     case WIFI_SET_TIMER:            return post_event_arg(EVT_TIMER, value);
     case WIFI_SET_VOLUME:           return post_event_arg(EVT_VOLUME, value);
     case WIFI_SET_COUNTDOWN_FROM:   return post_event_arg(EVT_COUNTDOWN_FROM, value);
@@ -896,6 +927,11 @@ static void on_zigbee_rotate(bool on)
     post_event(on ? EVT_ROTATE_ON : EVT_ROTATE_OFF);
 }
 
+static void on_zigbee_second_day(bool on)
+{
+    post_event(on ? EVT_SECOND_DAY_ON : EVT_SECOND_DAY_OFF);
+}
+
 static void on_zigbee_time(void)
 {
     post_event(EVT_TIME_SYNCED);
@@ -928,6 +964,7 @@ static void start_zigbee(void)
     zigbee_register_countdown_callback(on_zigbee_countdown);
     zigbee_register_countdown_hour_callback(on_zigbee_countdown_hour);
     zigbee_register_rotate_callback(on_zigbee_rotate);
+    zigbee_register_second_day_callback(on_zigbee_second_day);
     zigbee_register_time_callback(on_zigbee_time);
     zigbee_register_status_callback(on_zigbee_status);
     esp_err_t ret = zigbee_init();
@@ -947,7 +984,7 @@ static void start_zigbee(void)
  *   p = play, s = stop, m = toggle random/sequential,
  *   0-9 = volume 0-90 %, f = volume 100 %, r = LED during playback on/off,
  *   q = mute on/off, c = Christmas countdown on the idle screen on/off,
- *   o = picture upside down on/off,
+ *   o = picture upside down on/off, x = Christmas animation on 26 December too on/off,
  *   L = list SD library, E = export flash clips to SD, A = activate whole SD library,
  *   U = restart into upload mode, N = leave upload mode
  */
@@ -960,7 +997,7 @@ static void console_task(void *arg)
         return;
     }
     ESP_LOGI(TAG, "Debug console ready: p = play, s = stop, m = mode, 0-9/f = volume, r = LED, q = mute, c = countdown, "
-                  "o = rotate, U/N = upload mode on/off, L/E/A = SD library list/export/activate");
+                  "o = rotate, x = 26 December, U/N = upload mode on/off, L/E/A = SD library list/export/activate");
     uint8_t c;
     while (1) {
         if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) {
@@ -987,6 +1024,8 @@ static void console_task(void *arg)
             post_event(EVT_COUNTDOWN_TOGGLE);
         } else if (c == 'o') {
             post_event(EVT_ROTATE_TOGGLE);
+        } else if (c == 'x') {
+            post_event(EVT_SECOND_DAY_TOGGLE);
         } else if (c == 'm') {
             post_event_arg(EVT_SHUFFLE, -1);
         } else if (c == 'f' || (c >= '0' && c <= '9')) {
@@ -1080,6 +1119,7 @@ void app_main(void)
     control_set_countdown_switch(s_countdown);
     control_set_countdown_hours(s_idle_from, s_idle_until);
     control_set_rotate_switch(s_rotated);
+    control_set_second_day_switch(s_second_day);
 #if CONFIG_BRUCE_CONTROL_WIFI
     control_set_timer_switch(s_timer);
 #endif

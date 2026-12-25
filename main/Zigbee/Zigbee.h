@@ -99,6 +99,14 @@ extern "C" {
 #define ZIGBEE_ROTATE_ENDPOINT 20
 
 /**
+ * @brief Zigbee endpoint for the second Christmas day switch (HA On/Off Output)
+ *
+ * ON shows the Christmas animation on 26 December too, not only on the 25th
+ * (saved by main.c).
+ */
+#define ZIGBEE_SECOND_DAY_ENDPOINT 21
+
+/**
  * @brief Callback type for on/off state changes
  * 
  * @param on true when light turned ON, false when turned OFF
@@ -134,6 +142,9 @@ typedef void (*zigbee_countdown_hour_callback_t)(bool until, int hour);
 
 /** Callback for the rotate switch (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_rotate_callback_t)(bool on);
+
+/** Callback for the second Christmas day switch (runs in the Zigbee task; only post an event). */
+typedef void (*zigbee_second_day_callback_t)(bool on);
 
 /** Callback after the clock was set from the coordinator (runs in the Zigbee task; only post an event). */
 typedef void (*zigbee_time_callback_t)(void);
@@ -240,6 +251,9 @@ void zigbee_register_countdown_hour_callback(zigbee_countdown_hour_callback_t ca
 /** @brief Register a callback for the rotate switch (endpoint 20) */
 void zigbee_register_rotate_callback(zigbee_rotate_callback_t callback);
 
+/** @brief Register a callback for the second Christmas day switch (endpoint 21) */
+void zigbee_register_second_day_callback(zigbee_second_day_callback_t callback);
+
 /** @brief Register a callback for time sync from the coordinator */
 void zigbee_register_time_callback(zigbee_time_callback_t callback);
 
@@ -325,6 +339,11 @@ void zigbee_set_countdown_hours(int from, int until);
  * @brief Set the rotate switch (endpoint 20); same rules as zigbee_set_led_switch().
  */
 void zigbee_set_rotate_switch(bool on);
+
+/**
+ * @brief Set the second Christmas day switch (endpoint 21); same rules as zigbee_set_led_switch().
+ */
+void zigbee_set_second_day_switch(bool on);
 
 #ifdef __cplusplus
 }

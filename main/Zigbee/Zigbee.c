@@ -50,6 +50,8 @@ static float s_countdown_from_initial = 7;    // countdown hours at startup (set
 static float s_countdown_until_initial = 23;
 static zigbee_rotate_callback_t s_rotate_callback = NULL;
 static bool s_rotate_initial = false;     // rotate switch state at startup (set before zigbee_start)
+static zigbee_second_day_callback_t s_second_day_callback = NULL;
+static bool s_second_day_initial = false; // second Christmas day switch state at startup (set before zigbee_start)
 
 // Time sync with the coordinator (Time cluster client on the light endpoint)
 #define TIME_COORDINATOR_ENDPOINT 1
@@ -284,6 +286,16 @@ static esp_err_t zb_attribute_handler(const esp_zb_zcl_set_attr_value_message_t 
         ESP_LOGI(TAG, "Rotate switch %s", on ? "ON" : "OFF");
         if (s_rotate_callback != NULL) {
             s_rotate_callback(on);
+        }
+    } else if (message->info.dst_endpoint == ZIGBEE_SECOND_DAY_ENDPOINT &&
+               message->info.cluster == ESP_ZB_ZCL_CLUSTER_ID_ON_OFF &&
+               message->attribute.id == ESP_ZB_ZCL_ATTR_ON_OFF_ON_OFF_ID &&
+               message->attribute.data.type == ESP_ZB_ZCL_ATTR_TYPE_BOOL &&
+               message->attribute.data.value) {
+        bool on = *(bool *)message->attribute.data.value;
+        ESP_LOGI(TAG, "Second Christmas day switch %s", on ? "ON" : "OFF");
+        if (s_second_day_callback != NULL) {
+            s_second_day_callback(on);
         }
     }
     return ret;
@@ -578,6 +590,11 @@ static void zigbee_task(void *pvParameters)
     rotate_config.endpoint = ZIGBEE_ROTATE_ENDPOINT;
     esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_rotate_initial), rotate_config);
 
+    // Endpoint 21: second Christmas day switch (animation on 26 December too), starts in the saved state
+    esp_zb_endpoint_config_t second_day_config = countdown_config;
+    second_day_config.endpoint = ZIGBEE_SECOND_DAY_ENDPOINT;
+    esp_zb_ep_list_add_ep(ep_list, create_on_off_clusters(s_second_day_initial), second_day_config);
+
     // Register the device
     esp_zb_device_register(ep_list);
     atomic_store(&s_registered, true);
@@ -592,7 +609,7 @@ static void zigbee_task(void *pvParameters)
                                   ZIGBEE_LED_ENDPOINT, ZIGBEE_MUTE_ENDPOINT, ZIGBEE_VOLUME_ENDPOINT,
                                   ZIGBEE_CLIP_ENDPOINT, ZIGBEE_SHUFFLE_ENDPOINT, ZIGBEE_COUNTDOWN_ENDPOINT,
                                   ZIGBEE_COUNTDOWN_FROM_ENDPOINT, ZIGBEE_COUNTDOWN_UNTIL_ENDPOINT,
-                                  ZIGBEE_ROTATE_ENDPOINT };
+                                  ZIGBEE_ROTATE_ENDPOINT, ZIGBEE_SECOND_DAY_ENDPOINT };
     for (int i = 0; i < sizeof(endpoints); i++) {
         esp_zb_identify_notify_handler_register(endpoints[i], identify_notify);
     }
@@ -715,6 +732,11 @@ void zigbee_register_countdown_hour_callback(zigbee_countdown_hour_callback_t ca
 void zigbee_register_rotate_callback(zigbee_rotate_callback_t callback)
 {
     s_rotate_callback = callback;
+}
+
+void zigbee_register_second_day_callback(zigbee_second_day_callback_t callback)
+{
+    s_second_day_callback = callback;
 }
 
 void zigbee_register_time_callback(zigbee_time_callback_t callback)
@@ -860,4 +882,13 @@ void zigbee_set_rotate_switch(bool on)
         return;
     }
     set_on_off_attr(ZIGBEE_ROTATE_ENDPOINT, on);
+}
+
+void zigbee_set_second_day_switch(bool on)
+{
+    if (!atomic_load(&s_registered)) {
+        s_second_day_initial = on;   // endpoint not created yet: start with this state
+        return;
+    }
+    set_on_off_attr(ZIGBEE_SECOND_DAY_ENDPOINT, on);
 }
