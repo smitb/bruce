@@ -14,6 +14,8 @@ Endpoint 17, also an On/Off Output, is the **countdown switch**: **ON** shows th
 
 Endpoint 20, an On/Off Output, is the **rotate switch**: **ON** turns the picture 180° (videos, idle screen and the upload-mode screen), for an ornament hung upside down (`bruce/rot`).
 
+Endpoint 21, an On/Off Output, is the **second Christmas day switch**: **ON** shows the Christmas animation on 26 December too, not only on the 25th (`bruce/xmas2`, default OFF). It needs the countdown switch ON as well.
+
 **Time**: endpoint 10 also has a Time cluster *client*. After joining or rejoining, the module reads `Time` and `LocalTime` from the coordinator (address 0x0000, endpoint 1), sets the system clock (UTC) and keeps the local offset; it repeats that every 6 hours (every minute until the first answer). Zigbee2MQTT answers these reads itself. `zigbee_get_local_time()` returns the local time, or false until the first answer.
 
 This module only reports On/Off commands, upload mode requests and network events to `main.c` through callbacks. It never touches the players or the LED.
@@ -44,6 +46,7 @@ Zigbee runs only in normal mode. In upload mode (Wi-Fi) the stack is not started
 | Endpoint 18 | Custom (0xFFF2) with Analog Output: countdown from (hour) |
 | Endpoint 19 | Custom (0xFFF2) with Analog Output: countdown until (hour) |
 | Endpoint 20 | On/Off Output (0x0002): rotate switch |
+| Endpoint 21 | On/Off Output (0x0002): second Christmas day switch |
 | Manufacturer | Nakatomi |
 | Model | Ode to Bruce |
 
@@ -53,7 +56,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 |---------|------|-------------|
 | Basic (0x0000) | Server | Device information |
 | Identify (0x0003) | Server | The LED blinks white while identifying (any endpoint) |
-| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / shuffle (16) / countdown (17) / rotate (20) |
+| On/Off (0x0006) | Server | Playback trigger (10) / upload mode (11) / LED during playback (12) / mute (13) / shuffle (16) / countdown (17) / rotate (20) / second Christmas day (21) |
 | Analog Output (0x000D) | Server | Present value (0x0055, single float): volume (14) / clip number (15) / countdown from (18) and until (19) hours; min/max and description attributes set |
 | Time (0x000A) | Client | Endpoint 10 only: reads the clock from the coordinator |
 
@@ -74,6 +77,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 | ON / OFF (endpoint 17) | Christmas countdown on the idle screen on / off, saved (after the clip, if one plays) |
 | Write present value (endpoint 18 / 19) | Hour the countdown comes on (0-23) / goes off (0-24), saved; out-of-range values are clamped and the clamped value is reported back. Takes effect immediately (after the clip, if one plays) |
 | ON / OFF (endpoint 20) | Picture upside down (180°) / upright, saved (after the clip, if one plays). Console `o` changes are reported back |
+| ON / OFF (endpoint 21) | Christmas animation on 26 December too / only on the 25th, saved (after the clip, if one plays). Console `x` changes are reported back |
 
 | Event | LED |
 |-------|-----|
@@ -88,7 +92,7 @@ Every endpoint has these clusters, plus On/Off or Analog Output:
 
 ## Home Assistant / Zigbee2MQTT
 
-The device shows up as an on/off **light**, six **switches** (upload mode, LED, mute, shuffle, countdown, rotate) and four **numbers** (volume, clip, countdown from/until). Zigbee2MQTT names the switches after the endpoints and has no converter for the Analog Output numbers; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led`, `state_mute`, `state_shuffle`, `state_countdown`, `state_rotate`, `volume`, `clip`, `countdown_from` and `countdown_until` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
+The device shows up as an on/off **light**, seven **switches** (upload mode, LED, mute, shuffle, countdown, rotate, second Christmas day) and four **numbers** (volume, clip, countdown from/until). Zigbee2MQTT names the switches after the endpoints and has no converter for the Analog Output numbers; the external converter `tools/z2m/ode_to_bruce.mjs` names them `state_play`, `state_upload`, `state_led`, `state_mute`, `state_shuffle`, `state_countdown`, `state_rotate`, `state_second_day`, `volume`, `clip`, `countdown_from` and `countdown_until` (copy it to Z2M's `external_converters/`, restart Z2M, re-interview the device). Toggle the light to play a clip, or use it in automations. The entity name depends on your setup. For example:
 
 ```yaml
 automation:
@@ -136,6 +140,7 @@ tools/idf -p /dev/ttyACM0 flash
 | `zigbee_register_countdown_callback(cb)`, `zigbee_set_countdown_switch(on)` | The same for endpoint 17 (console `c`). |
 | `zigbee_register_countdown_hour_callback(cb)`, `zigbee_set_countdown_hours(from, until)` | Endpoints 18/19: the callback gets `until` (false = 18, true = 19) and the clamped hour; the setter works like `zigbee_set_volume()` for both. |
 | `zigbee_register_rotate_callback(cb)`, `zigbee_set_rotate_switch(on)` | The same as the countdown switch, for endpoint 20 (console `o`). |
+| `zigbee_register_second_day_callback(cb)`, `zigbee_set_second_day_switch(on)` | The same for endpoint 21 (console `x`). |
 | `zigbee_register_time_callback(cb)` | Called (in the Zigbee task) after the clock was set from the coordinator. `main.c` updates the idle screen. |
 | `zigbee_get_local_time(&t)` | Local time (seconds since 1970, split it with `gmtime_r()`), false until the first time sync. |
 | `zigbee_is_connected()`, `zigbee_light_get_state()` | State queries (not used by the app at the moment). |

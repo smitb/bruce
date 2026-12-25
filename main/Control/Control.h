@@ -31,6 +31,7 @@ static inline void control_set_shuffle_switch(bool on)      { zigbee_set_shuffle
 static inline void control_set_countdown_switch(bool on)    { zigbee_set_countdown_switch(on); }
 static inline void control_set_countdown_hours(int from, int until) { zigbee_set_countdown_hours(from, until); }
 static inline void control_set_rotate_switch(bool on)       { zigbee_set_rotate_switch(on); }
+static inline void control_set_second_day_switch(bool on)   { zigbee_set_second_day_switch(on); }
 static inline void control_set_clip(int number)             { zigbee_set_clip(number); }
 static inline void control_set_clip_count(int count)        { zigbee_set_clip_count(count); }
 static inline void control_factory_reset(void)              { zigbee_factory_reset(); }

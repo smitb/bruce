@@ -36,6 +36,11 @@ int idle_screen_days_until_christmas(const struct tm *local)
     }
 }
 
+bool idle_screen_is_christmas(const struct tm *local, bool second_day)
+{
+    return local->tm_mon == 11 && (local->tm_mday == 25 || (second_day && local->tm_mday == 26));
+}
+
 /** One line of text, centred in the right-hand column. */
 typedef struct {
     int y, scale;
@@ -83,7 +88,7 @@ static void present(int x, int w, int h, uint16_t box, uint16_t ribbon)
 }
 
 /**
- * The tree. @p frame < 0: still. Otherwise (Christmas Day) the frame of the
+ * The tree. @p frame < 0: still. Otherwise (Christmas) the frame of the
  * animation: the lights change colour and the star twinkles.
  */
 static void draw_tree(int frame)
@@ -93,7 +98,7 @@ static void draw_tree(int frame)
     triangle(cx, 46, 46, 38, GREEN);
     triangle(cx, 72, 56, 52, GREEN);
     lcd_fill_rect(cx - 8, 128, 17, GROUND_Y - 128, TRUNK);
-    // Star: on Christmas Day it twinkles (small, big with rays, medium)
+    // Star: at Christmas it twinkles (small, big with rays, medium)
     int arm = frame < 0 || frame == 2 ? 8 : frame == 1 ? 11 : 6;
     lcd_fill_rect(cx - 2, 18 - arm, 5, 2 * arm + 1, STAR);
     lcd_fill_rect(cx - arm, 16, 2 * arm + 1, 5, STAR);
@@ -106,7 +111,7 @@ static void draw_tree(int frame)
         }
         lcd_fill_rect(cx - 1, 17, 3, 3, SNOW);
     }
-    // Baubles; on Christmas Day the colours move on one place every frame
+    // Baubles; at Christmas the colours move on one place every frame
     static const uint16_t colors[] = {
         RGB565(255, 60, 60), RGB565(80, 160, 255), RGB565(255, 210, 0), RGB565(230, 120, 255),
     };
@@ -158,15 +163,12 @@ esp_err_t idle_screen_show(const struct tm *local, int frame)
     }
 
     int days = idle_screen_days_until_christmas(local);
-    if (days != 0) {
-        frame = -1;   // still picture
-    } else if (frame < 0) {
-        frame = 0;
+    if (frame >= 0) {
+        frame %= IDLE_SCREEN_FRAMES;
     }
-    frame %= IDLE_SCREEN_FRAMES;
     line_t lines[4];
     int n = 0;
-    if (days == 0) {
+    if (frame >= 0) {
         static const uint16_t merry[IDLE_SCREEN_FRAMES] = { ACCENT, RGB565(80, 220, 100), STAR };
         lines[n++] = (line_t){ .y = 24, .scale = 3, .color = merry[frame], .s = "Merry" };
         lines[n++] = (line_t){ .y = 84, .scale = 2, .color = TEXT, .s = "Christmas!" };
@@ -197,8 +199,10 @@ esp_err_t idle_screen_show(const struct tm *local, int frame)
     // Wake the panel after the picture is in it, so nothing else shows first
     esp_lcd_panel_disp_sleep(panel_handle, false);
     BK_Light(IDLE_SCREEN_BACKLIGHT);
-    if (frame <= 0) {   // not every animation frame
+    if (frame < 0) {
         ESP_LOGI(TAG, "Countdown: %d day(s) until Christmas", days);
+    } else if (frame == 0) {   // not every animation frame
+        ESP_LOGI(TAG, "Merry Christmas!");
     }
     return ESP_OK;
 }

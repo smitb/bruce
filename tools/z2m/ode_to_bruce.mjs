@@ -14,6 +14,7 @@
 //   countdown_until (endpoint 19)  hour (0-24) it goes off (saved, default 23); from > until runs
 //                                  past midnight, from = until shows it all day
 //   state_rotate    (endpoint 20)  ON = picture upside down (180°), for an ornament hung the other way round (saved)
+//   state_second_day (endpoint 21)  ON = Christmas animation on 26 December too, not only on the 25th (saved)
 //
 // Install: copy to <z2m data>/external_converters/, restart Zigbee2MQTT, and
 // re-interview the ornament (Device > Interview) so it picks up new endpoints.
@@ -85,8 +86,9 @@ export default {
     description: 'Christmas ornament that plays a video clip when switched on',
     extend: [
         m.deviceEndpoints({endpoints: {play: 10, upload: 11, led: 12, mute: 13, volume: 14, clip: 15, shuffle: 16,
-            countdown: 17, countdown_from: 18, countdown_until: 19, rotate: 20}}),
-        m.onOff({endpointNames: ['play', 'upload', 'led', 'mute', 'shuffle', 'countdown', 'rotate'], powerOnBehavior: false}),
+            countdown: 17, countdown_from: 18, countdown_until: 19, rotate: 20, second_day: 21}}),
+        m.onOff({endpointNames: ['play', 'upload', 'led', 'mute', 'shuffle', 'countdown', 'rotate', 'second_day'],
+            powerOnBehavior: false}),
         analogNumbers(),
     ],
 };

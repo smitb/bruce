@@ -18,6 +18,7 @@ typedef enum {
     WIFI_SET_SHUFFLE,           // 0/1
     WIFI_SET_COUNTDOWN,         // 0/1
     WIFI_SET_ROTATE,            // 0/1
+    WIFI_SET_SECOND_DAY,        // 0/1: Christmas animation on 26 December too
     WIFI_SET_TIMER,             // 0/1: a random clip every 15-60 minutes
     WIFI_SET_VOLUME,            // 0-100
     WIFI_SET_COUNTDOWN_FROM,    // 0-23
@@ -66,6 +67,7 @@ void control_set_shuffle_switch(bool on);
 void control_set_countdown_switch(bool on);
 void control_set_countdown_hours(int from, int until);
 void control_set_rotate_switch(bool on);
+void control_set_second_day_switch(bool on);
 void control_set_timer_switch(bool on);     // Wi-Fi only variant
 void control_set_clip(int number);          // 1-based, 0 = idle
 void control_set_clip_count(int count);     // nothing to do: read from Media_Store

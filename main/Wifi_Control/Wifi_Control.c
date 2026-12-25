@@ -64,6 +64,7 @@ void control_set_volume(int percent)        { atomic_store(&s_values[WIFI_SET_VO
 void control_set_shuffle_switch(bool on)    { atomic_store(&s_values[WIFI_SET_SHUFFLE], on); }
 void control_set_countdown_switch(bool on)  { atomic_store(&s_values[WIFI_SET_COUNTDOWN], on); }
 void control_set_rotate_switch(bool on)     { atomic_store(&s_values[WIFI_SET_ROTATE], on); }
+void control_set_second_day_switch(bool on) { atomic_store(&s_values[WIFI_SET_SECOND_DAY], on); }
 void control_set_timer_switch(bool on)      { atomic_store(&s_values[WIFI_SET_TIMER], on); }
 void control_set_clip(int number)           { atomic_store(&s_clip, number); }
 
@@ -279,6 +280,7 @@ static const struct {
     [WIFI_SET_SHUFFLE]         = { "shuffle", true, 1 },
     [WIFI_SET_COUNTDOWN]       = { "countdown", true, 1 },
     [WIFI_SET_ROTATE]          = { "rotate", true, 1 },
+    [WIFI_SET_SECOND_DAY]      = { "second_day", true, 1 },
     [WIFI_SET_TIMER]           = { "timer", true, 1 },
     [WIFI_SET_VOLUME]          = { "volume", false, 100 },
     [WIFI_SET_COUNTDOWN_FROM]  = { "countdown_from", false, 23 },
